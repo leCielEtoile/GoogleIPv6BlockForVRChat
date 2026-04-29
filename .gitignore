@@ -1,18 +1,18 @@
-# Build results
-bin/
-obj/
-*.user
-*.suo
-.vs/
+# Rust build artifacts
+target/
 
-# Temporary files
-*.tmp
+# Log files
 *.log
 Logs/
 
-# NuGet packages
-packages/
-*.nupkg
+# Temporary files
+*.tmp
 
-# Visual Studio files
+# Editor / IDE
 .vscode/
+
+# Claude Code
+CLAUDE.md
+
+# App runtime files
+settings.json

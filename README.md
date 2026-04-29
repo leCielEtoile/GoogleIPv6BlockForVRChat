@@ -1,11 +1,10 @@
 # Google IPv6 Block Tool for VRChat
 
-VRChatなどのアプリケーションでの通信挙動を安定化させるため、GoogleサービスへのIPv6通信のみをブロックし、IPv4通信を維持するWindows用GUIツールです。
+VRChatなどのアプリケーションでの通信挙動を安定化させるため、GoogleサービスへのIPv6通信のみをブロックし、IPv4通信を優先するWindows用GUIツールです。
 
 ## 機能
 
 - **GoogleサービスのIPv6通信を選択的にブロック**
-- **IPv4通信は維持**
 - **シンプルなワンクリック操作**
 - **IPv6ブロック状況の確認機能**
 - **起動時管理者権限要求**（操作時UAC不要）
@@ -14,8 +13,7 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 ## システム要件
 
-- **OS**: Windows 7/8/8.1/10/11 (x64)
-- **Runtime**: .NET 8.0 Runtime
+- **OS**: Windows 10/11 (x64)
 
 ## ダウンロード
 
@@ -23,8 +21,7 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 ### リリースについて
 
-- **リリース版**: `GoogleIPv6BlockForVRChat.exe`（.NET Runtime不要）
-- **軽量版**: `GoogleIPv6BlockForVRChatLite.exe`（.NET 8.0 Runtime が別途必要）
+- **リリース版**: `GoogleIPv6BlockForVRChat.exe`（追加ランタイム不要）
 
 ## 使用方法
 
@@ -57,10 +54,10 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 ### アーキテクチャ
 
-- **.NET 8.0 Windows Forms**
-- **System.Text.Json**（JSON解析）
-- **Windows PowerShell**（ファイアウォール操作）
-- **フラットデザインUI**
+- **Rust + eframe/egui**（GUI）
+- **tokio**（非同期ランタイム）
+- **reqwest**（Google IP範囲の取得）
+- **Windows PowerShell**（ファイアウォールルール操作）
 
 ### セキュリティ
 
@@ -78,37 +75,25 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 ### 開発環境
 
-- **IDE**: Visual Studio 2022
-- **SDK**: .NET 8.0 SDK
-- **言語**: C#
-- **UI**: Windows Forms
-
-### ビルド方法
-
-```bash
-# 開発ビルド
-dotnet build -c Debug
-
-# リリースビルド（.NET同梱）
-dotnet publish -c Release -r win-x64 --self-contained true -p:PublishSingleFile=true
-
-# リリースビルド
-dotnet publish -c Release -r win-x64 --self-contained false -p:PublishSingleFile=true
-```
+- **言語**: Rust (edition 2021)
+- **UI**: eframe + egui
+- **ターゲット**: Windows x64
 
 ### プロジェクト構成
 
 ```
 GoogleIPv6BlockForVRChat/
-├── Program.cs              # エントリーポイント、管理者権限チェック
-├── MainForm.cs            # メインGUI、ユーザーインターフェース
-├── FirewallManager.cs     # ファイアウォールルール操作
-├── GoogleIPService.cs     # Google IP範囲取得・CIDR検証
-├── LogManager.cs          # ログ管理（UTC時刻、ローテーション）
-├── ConnectionTester.cs    # IPv6ブロック確認（実接続テスト）
-├── AdminHelper.cs         # 管理者権限処理
-├── app.manifest          # UAC設定（requireAdministrator）
-└── GoogleIPv6BlockForVRChat.csproj
+├── src/
+│   ├── main.rs             # エントリーポイント、多重起動防止、UAC昇格
+│   ├── app.rs              # GUIロジック、コマンド/イベントチャネル
+│   ├── firewall.rs         # ファイアウォールルール操作（PowerShell経由）
+│   ├── google_ip.rs        # Google IP範囲取得・CIDR検証
+│   ├── connection_test.rs  # IPv6ブロック確認（実接続テスト）
+│   ├── log_manager.rs      # ログ管理（UTC時刻、ローテーション）
+│   └── tray.rs             # システムトレイアイコン・メニュー
+├── build.rs                # Windowsリソース埋め込み（winres）
+├── manifest.xml            # UAC設定（requireAdministrator）
+└── Cargo.toml
 ```
 
 ## 貢献
@@ -121,18 +106,6 @@ Issues にて以下の情報と共にお知らせください：
 - **エラーメッセージ**
 - **ログファイル内容**（`Logs`フォルダ内）
 - **再現手順**
-
-### コミットメッセージ
-
-[Conventional Commits](https://www.conventionalcommits.org/) 形式を使用：
-
-- `feat:` 新機能
-- `fix:` バグ修正
-- `docs:` ドキュメント
-- `style:` コードスタイル
-- `refactor:` リファクタリング
-- `test:` テスト
-- `chore:` その他
 
 ## ライセンス
 
