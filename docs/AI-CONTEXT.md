@@ -8,13 +8,13 @@ Windows GUI tool that selectively blocks outbound IPv6 traffic to Google service
 
 | Concern | Crate / API |
 |---|---|
-| GUI | `eframe` + `egui` 0.30 |
+| GUI | `gpui` + `gpui_platform_windows` 0.3.0 (pinned with `=`; pre-1.0, releases can break the API) |
 | Async runtime | `tokio` (multi-thread) |
-| HTTP client | `reqwest` (rustls-tls) |
+| HTTP client | `reqwest` 0.13 (`rustls` feature: aws-lc-rs, Windows certificate store) |
 | JSON | `serde` + `serde_json` |
-| System tray | `tray-icon` |
+| System tray | `tray-icon` 0.28 |
 | Error types | `thiserror` |
-| Win32 APIs | `windows` crate |
+| Win32 APIs | `windows` 0.101 (gpui uses its own 0.62; share `HWND` via `raw-window-handle`) |
 | Windows resources | `winres` (build only) |
 
 Target: Windows x64 only. Uses system PowerShell for firewall operations.
@@ -23,8 +23,8 @@ Target: Windows x64 only. Uses system PowerShell for firewall operations.
 
 ```
 src/
-  main.rs           — entry point: mutex, UAC elevation, tokio + eframe bootstrap
-  app.rs            — GUI (eframe::App), command/event channels, background worker dispatch
+  main.rs           — entry point: mutex, UAC elevation, tokio + gpui bootstrap
+  app.rs            — GUI (`AppView: gpui::Render`), command/event channels, background worker dispatch, tray hide/restore
   firewall.rs       — Windows Firewall rule CRUD via PowerShell
   google_ip.rs      — fetch & validate IPv6 CIDRs from goog.json
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
@@ -37,7 +37,7 @@ manifest.xml        — UAC requireAdministrator
 ## Architecture
 
 ```
-GUI thread (eframe)          Background tokio task
+GUI thread (gpui)            Background tokio task
      |                               |
      |--AppCommand (mpsc)----------->|
      |                        match cmd {
@@ -47,10 +47,10 @@ GUI thread (eframe)          Background tokio task
      |                          Test       → test_ipv6_block()
      |                        }
      |<--AppEvent (mpsc)-------------|
-     | ctx.request_repaint()
+     | cx.notify()
 ```
 
-- `AppState` holds all display state; updated only from `poll_events()` at the top of each frame.
+- `AppState` holds all display state; updated only from `handle_event()`, which a gpui foreground task calls for each received event.
 - IPv6 CIDR list is fetched once at startup and cached in the worker (`ipv6_cache: Vec<String>`).
 - `is_busy = true` while any command is in-flight; buttons are disabled during this period.
 
@@ -73,13 +73,16 @@ DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream:
 
 ## Admin / Single-Instance
 
+- Keep `gpui_platform_windows` at `default-features = false`: its default `windows-manifest` feature embeds an `asInvoker` manifest that conflicts with `manifest.xml`.
+- `manifest.xml` must declare Common Controls v6; gpui imports `TaskDialogIndirect`, which only exists there.
 - `manifest.xml` requests `requireAdministrator` at launch (UAC auto-elevation).
 - Runtime check via `OpenProcessToken` + `GetTokenInformation(TokenElevation)`. If not elevated, re-launches via `ShellExecuteW("runas")`.
 - Single-instance via Win32 named mutex `"GoogleIPv6BlockForVRChat_Mutex"`.
 
 ## System Tray
 
-- Minimizing the window hides it (sends `ViewportCommand::Visible(false)`).
+- Minimizing the window hides it. gpui cannot hide a window on Windows, so `app.rs` calls `ShowWindowAsync(SW_HIDE / SW_RESTORE)` directly.
+- Tray and menu events are pushed to the GUI through a channel, so they arrive even while the window is hidden.
 - Tray double-click or "表示" menu item restores the window.
 - Tooltip text reflects current block status.
 - Icon is a 32×32 programmatic shield shape (no external asset required; `assets/icon.ico` used if present).
@@ -102,6 +105,5 @@ Release profile: `opt-level=3`, `lto=true`, `strip=true`, `panic=abort`.
 
 ## Known Notes
 
-- README still describes the previous C#/.NET implementation. The codebase has been fully rewritten in Rust; README should be updated to reflect Rust/Cargo build steps.
 - No `chrono` crate: date/time formatting is implemented manually in `log_manager.rs`.
-- Font loading: tries Windows system fonts in order (BIZ-UDGothic → YuGothic → Meiryo → MS Gothic) to render Japanese UI text.
+- Font: picks the first installed family of BIZ UDGothic → Yu Gothic UI → Meiryo UI → MS UI Gothic.

@@ -10,6 +10,7 @@ mod process_monitor;
 mod settings;
 mod tray;
 
+use std::rc::Rc;
 use windows::{
     core::w,
     Win32::{
@@ -18,7 +19,7 @@ use windows::{
         System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
         UI::{
             Shell::ShellExecuteW,
-            WindowsAndMessaging::{MessageBoxW, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL},
+            WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL},
         },
     },
 };
@@ -38,7 +39,7 @@ fn main() {
         return;
     }
 
-    // tokio ランタイムを手動作成（メインスレッドは eframe に渡すため）
+    // tokio ランタイムを手動作成（メインスレッドは gpui に渡すため）
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()
@@ -46,21 +47,26 @@ fn main() {
 
     let rt_handle = rt.handle().clone();
 
-    let options = eframe::NativeOptions {
-        viewport: egui::ViewportBuilder::default()
-            .with_inner_size([400.0, 430.0])
-            .with_resizable(false)
-            .with_maximize_button(false)
-            .with_title("Google IPv6 Block Tool for VRChat"),
-        ..Default::default()
+    let platform = match gpui_platform_windows::WindowsPlatform::new(false) {
+        Ok(platform) => Rc::new(platform),
+        Err(e) => {
+            show_error(&format!("画面の初期化に失敗しました。\n{e:#}"));
+            return;
+        }
     };
 
-    eframe::run_native(
-        "Google IPv6 Block Tool for VRChat",
-        options,
-        Box::new(move |cc| Ok(Box::new(app::App::new(cc, rt_handle)))),
-    )
-    .unwrap();
+    gpui::Application::with_platform(platform)
+        .with_quit_mode(gpui::QuitMode::LastWindowClosed)
+        .run(move |cx| {
+            let opened = app::open_window(cx, rt_handle);
+            cx.spawn(async move |cx| {
+                if let Err(e) = opened.await {
+                    show_error(&format!("ウィンドウの作成に失敗しました。\n{e:#}"));
+                    cx.update(|cx| cx.quit());
+                }
+            })
+            .detach();
+        });
 
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
 }
@@ -126,6 +132,17 @@ fn show_already_running() {
             w!("アプリケーションは既に実行中です。"),
             w!("Google IPv6 Block Tool"),
             MB_OK | MB_ICONINFORMATION,
+        );
+    }
+}
+
+fn show_error(message: &str) {
+    unsafe {
+        MessageBoxW(
+            None,
+            &windows::core::HSTRING::from(message),
+            w!("Google IPv6 Block Tool"),
+            MB_OK | MB_ICONERROR,
         );
     }
 }

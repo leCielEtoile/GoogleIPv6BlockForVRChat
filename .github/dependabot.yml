@@ -5,10 +5,9 @@ updates:
     schedule:
       interval: "weekly"
     groups:
-      egui:
+      gpui:
         patterns:
-          - "eframe"
-          - "egui*"
+          - "gpui*"
       cargo-minor-patch:
         update-types:
           - "minor"
