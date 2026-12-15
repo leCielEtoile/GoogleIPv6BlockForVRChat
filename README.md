@@ -54,7 +54,7 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 ### アーキテクチャ
 
-- **Rust + eframe/egui**（GUI）
+- **Rust + gpui**（GUI）
 - **tokio**（非同期ランタイム）
 - **reqwest**（Google IP範囲の取得）
 - **Windows PowerShell**（ファイアウォールルール操作）
@@ -76,7 +76,7 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 ### 開発環境
 
 - **言語**: Rust (edition 2021)
-- **UI**: eframe + egui
+- **UI**: gpui
 - **ターゲット**: Windows x64
 
 ### プロジェクト構成
