@@ -1,3 +1,5 @@
+use std::sync::Arc;
+use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::{
     menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem},
     Icon, TrayIcon, TrayIconBuilder, TrayIconEvent,
@@ -9,13 +11,12 @@ pub enum TrayAction {
 }
 
 pub struct TrayHandle {
-    _icon: TrayIcon,
-    show_item_id: tray_icon::menu::MenuId,
-    quit_item_id: tray_icon::menu::MenuId,
+    icon: TrayIcon,
 }
 
 impl TrayHandle {
-    pub fn new() -> Result<Self, Box<dyn std::error::Error>> {
+    /// トレイ操作は `action_tx` へ通知する。ウィンドウが非表示で描画が止まっていても届く。
+    pub fn new(action_tx: UnboundedSender<TrayAction>) -> Result<Self, Box<dyn std::error::Error>> {
         let show_item = MenuItem::new("表示", true, None);
         let quit_item = MenuItem::new("終了", true, None);
         let show_item_id = show_item.id().clone();
@@ -34,11 +35,21 @@ impl TrayHandle {
             .with_icon(icon)
             .build()?;
 
-        Ok(Self {
-            _icon: tray,
-            show_item_id,
-            quit_item_id,
-        })
+        let menu_tx = action_tx.clone();
+        MenuEvent::set_event_handler(Some(Arc::new(move |event: MenuEvent| {
+            if event.id == show_item_id {
+                menu_tx.send(TrayAction::Show).ok();
+            } else if event.id == quit_item_id {
+                menu_tx.send(TrayAction::Quit).ok();
+            }
+        })));
+        TrayIconEvent::set_event_handler(Some(move |event| {
+            if matches!(event, TrayIconEvent::DoubleClick { .. }) {
+                action_tx.send(TrayAction::Show).ok();
+            }
+        }));
+
+        Ok(Self { icon: tray })
     }
 
     pub fn update_tooltip(&self, is_blocking: bool) {
@@ -47,29 +58,7 @@ impl TrayHandle {
         } else {
             "Google IPv6 Block Tool - 無効"
         };
-        self._icon.set_tooltip(Some(text)).ok();
-    }
-
-    // eframe::App::update() の先頭で毎フレーム呼ぶ
-    pub fn poll(&self) -> Option<TrayAction> {
-        // ダブルクリックで表示
-        if let Ok(event) = TrayIconEvent::receiver().try_recv() {
-            if matches!(event, TrayIconEvent::DoubleClick { .. }) {
-                return Some(TrayAction::Show);
-            }
-        }
-
-        // メニュー操作
-        if let Ok(event) = MenuEvent::receiver().try_recv() {
-            if event.id == self.show_item_id {
-                return Some(TrayAction::Show);
-            }
-            if event.id == self.quit_item_id {
-                return Some(TrayAction::Quit);
-            }
-        }
-
-        None
+        self.icon.set_tooltip(Some(text)).ok();
     }
 }
 

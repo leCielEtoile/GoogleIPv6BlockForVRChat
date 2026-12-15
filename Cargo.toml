@@ -9,8 +9,8 @@ name = "GoogleIPv6BlockForVRChat"
 path = "src/main.rs"
 
 [dependencies]
-eframe = "0.30"
-egui = "0.30"
+gpui = { version = "=0.3.0", default-features = false }
+raw-window-handle = "0.6"
 tokio = { version = "1", features = ["full"] }
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
 serde = { version = "1", features = ["derive"] }
@@ -19,6 +19,9 @@ tray-icon = "0.28"
 thiserror = "2"
 
 [target.'cfg(windows)'.dependencies]
+# 既定 feature の windows-manifest は asInvoker のマニフェストを埋め込み、
+# manifest.xml の requireAdministrator と衝突するため無効化する
+gpui_platform_windows = { version = "=0.3.0", default-features = false, features = ["d3d11"] }
 windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Security",

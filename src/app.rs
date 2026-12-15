@@ -1,9 +1,18 @@
-use egui::Color32;
+use gpui::{
+    div, prelude::*, px, rgb, size, Bounds, Context, Div, FontWeight, Hsla, KeyDownEvent, Role,
+    SharedString, Stateful, Task, TitlebarOptions, Toggled, Window, WindowAppearance, WindowBounds,
+    WindowHandle, WindowOptions,
+};
+use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use std::sync::{
     atomic::{AtomicBool, Ordering},
     Arc,
 };
 use tokio::{runtime::Handle, sync::mpsc, task::spawn_blocking};
+use windows::Win32::{
+    Foundation::HWND,
+    UI::WindowsAndMessaging::{IsIconic, ShowWindowAsync, SW_HIDE, SW_RESTORE},
+};
 
 use crate::{
     autostart, connection_test, firewall, google_ip,
@@ -13,37 +22,10 @@ use crate::{
     tray::{TrayAction, TrayHandle},
 };
 
-fn setup_japanese_font(ctx: &egui::Context) {
-    // Windows 標準の日本語フォントを優先順位で試す
-    let candidates = [
-        r"C:\Windows\Fonts\BIZ-UDGothicR.ttc",
-        r"C:\Windows\Fonts\YuGothL.ttc",
-        r"C:\Windows\Fonts\meiryo.ttc",
-        r"C:\Windows\Fonts\msgothic.ttc",
-    ];
+const WINDOW_TITLE: &str = "Google IPv6 Block Tool for VRChat";
 
-    for path in &candidates {
-        if let Ok(data) = std::fs::read(path) {
-            let mut fonts = egui::FontDefinitions::default();
-            fonts.font_data.insert(
-                "jp_font".to_owned(),
-                std::sync::Arc::new(egui::FontData::from_owned(data)),
-            );
-            fonts
-                .families
-                .entry(egui::FontFamily::Proportional)
-                .or_default()
-                .insert(0, "jp_font".to_owned());
-            fonts
-                .families
-                .entry(egui::FontFamily::Monospace)
-                .or_default()
-                .insert(0, "jp_font".to_owned());
-            ctx.set_fonts(fonts);
-            return;
-        }
-    }
-}
+// Windows 標準の日本語フォント(優先順)
+const FONT_CANDIDATES: [&str; 4] = ["BIZ UDGothic", "Yu Gothic UI", "Meiryo UI", "MS UI Gothic"];
 
 // GUI → バックグラウンドへの指示
 pub enum AppCommand {
@@ -63,53 +45,79 @@ pub enum AppEvent {
     Error(String),
 }
 
-pub struct AppState {
-    pub is_admin: bool,
-    pub is_initialized: bool,
-    pub is_blocking: bool,
-    pub is_busy: bool,
-    pub message: String,
-    pub message_color: Color32,
-    pub vrchat_running: bool,
+/// 文字色の意味。実際の色はライト/ダークに応じて決める。
+#[derive(Clone, Copy)]
+enum Tone {
+    Muted,
+    Ok,
+    Warn,
+    Error,
 }
 
-impl Default for AppState {
-    fn default() -> Self {
-        Self {
-            is_admin: false,
-            is_initialized: false,
-            is_blocking: false,
-            is_busy: true,
-            message: "初期化中...".into(),
-            message_color: Color32::GRAY,
-            vrchat_running: false,
-        }
+impl Tone {
+    fn color(self, dark: bool) -> Hsla {
+        let hex = match (self, dark) {
+            (Tone::Muted, false) => 0x606060,
+            (Tone::Muted, true) => 0xa8a8a8,
+            (Tone::Ok, false) => 0x1b7a2f,
+            (Tone::Ok, true) => 0x6fd08c,
+            (Tone::Warn, false) => 0xa85f00,
+            (Tone::Warn, true) => 0xf0a840,
+            (Tone::Error, false) => 0xc62828,
+            (Tone::Error, true) => 0xff7b72,
+        };
+        rgb(hex).into()
     }
 }
 
-pub struct App {
+struct AppState {
+    is_admin: bool,
+    is_initialized: bool,
+    is_blocking: bool,
+    is_busy: bool,
+    message: SharedString,
+    message_tone: Tone,
+    vrchat_running: bool,
+}
+
+pub struct AppView {
     state: AppState,
     cmd_tx: mpsc::UnboundedSender<AppCommand>,
-    event_rx: mpsc::UnboundedReceiver<AppEvent>,
     event_tx: mpsc::UnboundedSender<AppEvent>,
     tray: Option<TrayHandle>,
-    tray_blocking: Option<bool>,
-    tray_hidden: bool,
     settings: Settings,
     auto_block_flag: Arc<AtomicBool>,
     log: Arc<LogManager>,
     rt: Handle,
+    font: SharedString,
 }
 
-impl App {
-    pub fn new(cc: &eframe::CreationContext<'_>, rt: Handle) -> Self {
-        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AppCommand>();
-        let (event_tx, event_rx) = mpsc::unbounded_channel::<AppEvent>();
+pub fn open_window(
+    cx: &mut gpui::App,
+    rt: Handle,
+) -> Task<gpui::Result<WindowHandle<AppView>>> {
+    let bounds = Bounds::centered(None, size(px(400.0), px(430.0)), cx);
+    cx.open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            titlebar: Some(TitlebarOptions {
+                title: Some(WINDOW_TITLE.into()),
+                ..Default::default()
+            }),
+            is_resizable: false,
+            ..Default::default()
+        },
+        move |window, cx| cx.new(|cx| AppView::new(window, cx, rt)),
+    )
+}
 
-        setup_japanese_font(&cc.egui_ctx);
+impl AppView {
+    fn new(window: &mut Window, cx: &mut Context<Self>, rt: Handle) -> Self {
+        let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AppCommand>();
+        let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
+        let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayAction>();
 
         let log = Arc::new(LogManager::new());
-        let ctx = cc.egui_ctx.clone();
 
         // バックグラウンドワーカー
         let log_worker = Arc::clone(&log);
@@ -122,18 +130,11 @@ impl App {
                     AppCommand::Initialize => {
                         worker_initialize(&log_worker, &mut ipv6_cache).await
                     }
-                    AppCommand::EnableBlocking => {
-                        worker_enable(&log_worker, &ipv6_cache).await
-                    }
-                    AppCommand::DisableBlocking => {
-                        worker_disable(&log_worker).await
-                    }
-                    AppCommand::TestConnection => {
-                        worker_test(&log_worker).await
-                    }
+                    AppCommand::EnableBlocking => worker_enable(&log_worker, &ipv6_cache).await,
+                    AppCommand::DisableBlocking => worker_disable(&log_worker).await,
+                    AppCommand::TestConnection => worker_test(&log_worker).await,
                 };
                 event_tx_worker.send(result).ok();
-                ctx.request_repaint();
             }
         });
 
@@ -144,7 +145,6 @@ impl App {
         // VRChat 監視タスク
         let flag = Arc::clone(&auto_block_flag);
         let event_tx_monitor = event_tx.clone();
-        let ctx_monitor = cc.egui_ctx.clone();
         rt.spawn(async move {
             let mut prev_running = false;
             loop {
@@ -159,278 +159,441 @@ impl App {
                 if running != prev_running {
                     prev_running = running;
                     event_tx_monitor.send(AppEvent::VRChatStateChanged { running }).ok();
-                    ctx_monitor.request_repaint();
                 }
             }
         });
 
         // 起動時にレジストリキーを設定と同期（true なら確保）
         if settings.autostart_with_windows {
-            rt.spawn(spawn_blocking(|| { autostart::set_enabled(true).ok(); }));
+            rt.spawn_blocking(|| { autostart::set_enabled(true).ok(); });
         }
 
-        let tray = TrayHandle::new().ok();
+        // ワーカーからの通知を画面へ反映
+        cx.spawn(async move |this, cx| {
+            while let Some(event) = event_rx.recv().await {
+                let updated = this.update(cx, |this, cx| {
+                    this.handle_event(event);
+                    cx.notify();
+                });
+                if updated.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
 
-        let mut app = Self {
-            state: AppState::default(),
+        // トレイ操作の処理
+        cx.spawn_in(window, async move |_, cx| {
+            while let Some(action) = tray_rx.recv().await {
+                let handled = cx.update(|window, cx| match action {
+                    TrayAction::Show => restore_from_tray(window),
+                    TrayAction::Quit => cx.quit(),
+                });
+                if handled.is_err() {
+                    break;
+                }
+            }
+        })
+        .detach();
+
+        let tray = TrayHandle::new(tray_tx)
+            .inspect_err(|e| log.log(&format!("トレイアイコン作成エラー: {}", e)))
+            .ok();
+
+        // 最小化 → 非表示（トレイへ）。トレイがないと復帰できないため、その場合は通常の最小化に留める
+        if tray.is_some() {
+            cx.observe_window_visibility(window, |_, _, window, _| hide_if_minimized(window))
+                .detach();
+        }
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+
+        let installed = cx.text_system().all_font_names();
+        let font = FONT_CANDIDATES
+            .into_iter()
+            .find(|name| installed.iter().any(|f| f == name))
+            .unwrap_or("Segoe UI")
+            .into();
+
+        cmd_tx.send(AppCommand::Initialize).ok();
+
+        Self {
+            state: AppState {
+                is_admin: crate::is_administrator(),
+                is_initialized: false,
+                is_blocking: false,
+                is_busy: true,
+                message: "初期化中...".into(),
+                message_tone: Tone::Muted,
+                vrchat_running: false,
+            },
             cmd_tx,
-            event_rx,
             event_tx,
             tray,
-            tray_blocking: None,
-            tray_hidden: false,
             settings,
             auto_block_flag,
             log,
             rt,
-        };
-
-        app.state.is_admin = crate::is_administrator();
-        app.cmd_tx.send(AppCommand::Initialize).ok();
-
-        app
+            font,
+        }
     }
 
-    fn poll_events(&mut self) {
-        while let Ok(event) = self.event_rx.try_recv() {
-            match event {
-                AppEvent::InitializeDone { is_blocking, ip_count } => {
-                    self.state.is_initialized = true;
-                    self.state.is_blocking = is_blocking;
-                    self.state.is_busy = false;
-                    self.state.message = format!("初期化完了 (IPv6範囲: {}件)", ip_count);
-                    self.state.message_color = Color32::DARK_GRAY;
+    fn set_message(&mut self, message: impl Into<SharedString>, tone: Tone) {
+        self.state.message = message.into();
+        self.state.message_tone = tone;
+    }
+
+    fn set_blocking(&mut self, is_blocking: bool) {
+        self.state.is_blocking = is_blocking;
+        if let Some(tray) = &self.tray {
+            tray.update_tooltip(is_blocking);
+        }
+    }
+
+    fn send_command(&mut self, cmd: AppCommand, message: &'static str) {
+        self.state.is_busy = true;
+        self.set_message(message, Tone::Muted);
+        self.cmd_tx.send(cmd).ok();
+    }
+
+    fn handle_event(&mut self, event: AppEvent) {
+        match event {
+            AppEvent::InitializeDone { is_blocking, ip_count } => {
+                self.state.is_initialized = true;
+                self.state.is_busy = false;
+                self.set_blocking(is_blocking);
+                self.set_message(format!("初期化完了 (IPv6範囲: {}件)", ip_count), Tone::Muted);
+            }
+            AppEvent::BlockingEnabled => {
+                self.state.is_busy = false;
+                self.set_blocking(true);
+                self.set_message("IPv6ブロックを有効化しました。", Tone::Muted);
+            }
+            AppEvent::BlockingDisabled => {
+                self.state.is_busy = false;
+                self.set_blocking(false);
+                self.set_message("IPv6ブロックを無効化しました。", Tone::Muted);
+            }
+            AppEvent::TestResult { is_blocked } => {
+                self.state.is_busy = false;
+                if is_blocked {
+                    self.set_message("✓ IPv6ブロックが正常に機能しています。", Tone::Ok);
+                } else {
+                    self.set_message("⚠ IPv6ブロックが機能していません。", Tone::Error);
                 }
-                AppEvent::BlockingEnabled => {
-                    self.state.is_blocking = true;
-                    self.state.is_busy = false;
-                    self.state.message = "IPv6ブロックを有効化しました。".into();
-                    self.state.message_color = Color32::DARK_GRAY;
+            }
+            AppEvent::VRChatStateChanged { running } => {
+                self.state.vrchat_running = running;
+                if self.settings.auto_block_with_vrchat
+                    && self.state.is_initialized
+                    && !self.state.is_busy
+                {
+                    if running && !self.state.is_blocking {
+                        self.send_command(
+                            AppCommand::EnableBlocking,
+                            "VRChat検出: IPv6ブロックを有効化中...",
+                        );
+                    } else if !running && self.state.is_blocking {
+                        self.send_command(
+                            AppCommand::DisableBlocking,
+                            "VRChat終了: IPv6ブロックを無効化中...",
+                        );
+                    }
                 }
-                AppEvent::BlockingDisabled => {
-                    self.state.is_blocking = false;
-                    self.state.is_busy = false;
-                    self.state.message = "IPv6ブロックを無効化しました。".into();
-                    self.state.message_color = Color32::DARK_GRAY;
-                }
-                AppEvent::TestResult { is_blocked } => {
-                    self.state.is_busy = false;
-                    if is_blocked {
-                        self.state.message = "✓ IPv6ブロックが正常に機能しています。".into();
-                        self.state.message_color = Color32::DARK_GREEN;
+            }
+            AppEvent::Error(msg) => {
+                self.state.is_busy = false;
+                self.set_message(format!("エラー: {}", msg), Tone::Error);
+            }
+        }
+    }
+
+    fn can_toggle(&self) -> bool {
+        self.state.is_initialized && self.state.is_admin && !self.state.is_busy
+    }
+
+    fn can_test(&self) -> bool {
+        self.state.is_blocking && !self.state.is_busy
+    }
+
+    fn toggle_blocking(&mut self, cx: &mut Context<Self>) {
+        // 再描画前の連打で二重に送らないよう、押下時にも判定する
+        if !self.can_toggle() {
+            return;
+        }
+        let cmd = if self.state.is_blocking {
+            AppCommand::DisableBlocking
+        } else {
+            AppCommand::EnableBlocking
+        };
+        self.send_command(cmd, "処理中...");
+        cx.notify();
+    }
+
+    fn test_connection(&mut self, cx: &mut Context<Self>) {
+        if !self.can_test() {
+            return;
+        }
+        self.send_command(AppCommand::TestConnection, "接続テスト中...");
+        cx.notify();
+    }
+
+    fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.settings.autostart_with_windows;
+        self.settings.autostart_with_windows = enabled;
+        self.settings.save();
+        let log = Arc::clone(&self.log);
+        let event_tx = self.event_tx.clone();
+        self.rt.spawn_blocking(move || {
+            log.log(&format!(
+                "自動起動設定変更: {}",
+                if enabled { "有効化" } else { "無効化" }
+            ));
+            if let Err(e) = autostart::set_enabled(enabled) {
+                log.log(&format!("自動起動設定エラー: {}", e));
+                event_tx.send(AppEvent::Error(format!("自動起動設定エラー: {}", e))).ok();
+            }
+        });
+        cx.notify();
+    }
+
+    fn toggle_auto_block(&mut self, cx: &mut Context<Self>) {
+        let enabled = !self.settings.auto_block_with_vrchat;
+        self.settings.auto_block_with_vrchat = enabled;
+        self.settings.save();
+        self.auto_block_flag.store(enabled, Ordering::Relaxed);
+        self.log.log(&format!(
+            "VRChat自動ブロック設定変更: {}",
+            if enabled { "有効化" } else { "無効化" }
+        ));
+        cx.notify();
+    }
+}
+
+impl Render for AppView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let dark = matches!(
+            window.appearance(),
+            WindowAppearance::Dark | WindowAppearance::VibrantDark
+        );
+        let (bg, fg, line) = if dark {
+            (rgb(0x1f1f1f), rgb(0xf0f0f0), rgb(0x505050))
+        } else {
+            (rgb(0xf8f8f8), rgb(0x202020), rgb(0xc8c8c8))
+        };
+
+        // 権限ラベル
+        let (priv_text, priv_tone) = if self.state.is_admin {
+            ("✓ 管理者権限で実行中", Tone::Ok)
+        } else {
+            ("⚠ 制限モード（管理者権限なし）", Tone::Warn)
+        };
+
+        // ステータスラベル
+        let (status_text, status_tone) = if !self.state.is_initialized {
+            ("初期化中...", Tone::Muted)
+        } else if self.state.is_blocking {
+            ("IPv6ブロック: 有効", Tone::Ok)
+        } else {
+            ("IPv6ブロック: 無効", Tone::Error)
+        };
+
+        let (toggle_text, toggle_color) = if !self.state.is_admin {
+            ("権限不足", 0x757575)
+        } else if self.state.is_blocking {
+            ("無効化", 0xd32f2f)
+        } else {
+            ("有効化", 0x2e7d32)
+        };
+
+        div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .p_3()
+            .bg(bg)
+            .text_color(fg)
+            .font_family(self.font.clone())
+            .text_size(px(13.0))
+            .on_key_down(|event: &KeyDownEvent, window, cx| {
+                if event.keystroke.key == "tab" {
+                    if event.keystroke.modifiers.shift {
+                        window.focus_prev(cx);
                     } else {
-                        self.state.message = "⚠ IPv6ブロックが機能していません。".into();
-                        self.state.message_color = Color32::RED;
+                        window.focus_next(cx);
                     }
                 }
-                AppEvent::VRChatStateChanged { running } => {
-                    self.state.vrchat_running = running;
-                    if self.settings.auto_block_with_vrchat
-                        && self.state.is_initialized
-                        && !self.state.is_busy
-                    {
-                        if running && !self.state.is_blocking {
-                            self.state.is_busy = true;
-                            self.state.message = "VRChat検出: IPv6ブロックを有効化中...".into();
-                            self.state.message_color = Color32::GRAY;
-                            self.cmd_tx.send(AppCommand::EnableBlocking).ok();
-                        } else if !running && self.state.is_blocking {
-                            self.state.is_busy = true;
-                            self.state.message = "VRChat終了: IPv6ブロックを無効化中...".into();
-                            self.state.message_color = Color32::GRAY;
-                            self.cmd_tx.send(AppCommand::DisableBlocking).ok();
-                        }
-                    }
-                }
-                AppEvent::Error(msg) => {
-                    self.state.is_busy = false;
-                    self.state.message = format!("エラー: {}", msg);
-                    self.state.message_color = Color32::RED;
-                }
+            })
+            .child(div().text_color(priv_tone.color(dark)).child(priv_text))
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .items_center()
+                    .gap_3()
+                    .py_3()
+                    .child(
+                        div()
+                            .text_size(px(18.0))
+                            .font_weight(FontWeight::BOLD)
+                            .text_color(status_tone.color(dark))
+                            .child(status_text),
+                    )
+                    .child(
+                        button("toggle", toggle_text, toggle_color, self.can_toggle())
+                            .w(px(140.0))
+                            .h(px(40.0))
+                            .on_click(cx.listener(|this, _, _, cx| this.toggle_blocking(cx))),
+                    )
+                    .child(
+                        button("test", "IPv6ブロック確認", 0x1976d2, self.can_test())
+                            .w(px(140.0))
+                            .h(px(36.0))
+                            .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                    ),
+            )
+            .child(
+                // エラー文が長くても設定欄を押し出さないよう、この領域内でスクロールさせる
+                div()
+                    .id("message")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .text_center()
+                    .text_color(self.state.message_tone.color(dark))
+                    .child(self.state.message.clone()),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_col()
+                    .flex_none()
+                    .gap_2()
+                    .pt_3()
+                    .border_t_1()
+                    .border_color(line)
+                    .child(div().font_weight(FontWeight::BOLD).child("設定"))
+                    .child(
+                        checkbox(
+                            "autostart",
+                            "OS起動時に自動起動",
+                            self.settings.autostart_with_windows,
+                            line.into(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_autostart(cx))),
+                    )
+                    .child(
+                        checkbox(
+                            "auto-block",
+                            "VRChat起動時に自動ブロック",
+                            self.settings.auto_block_with_vrchat,
+                            line.into(),
+                        )
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_auto_block(cx))),
+                    )
+                    .when(self.settings.auto_block_with_vrchat, |el| {
+                        // VRChat 検出状態インジケーター
+                        let (text, tone) = if self.state.vrchat_running {
+                            ("VRChat: 実行中", Tone::Ok)
+                        } else {
+                            ("VRChat: 未検出", Tone::Muted)
+                        };
+                        el.child(div().pl_6().text_color(tone.color(dark)).child(text))
+                    }),
+            )
+    }
+}
+
+// ─── UI 部品 ──────────────────────────────────────────────
+
+const FOCUS_COLOR: u32 = 0x4f9cf9;
+
+fn button(id: &'static str, label: &'static str, color: u32, enabled: bool) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::Button)
+        .aria_label(label)
+        .flex()
+        .items_center()
+        .justify_center()
+        .rounded_md()
+        .border_2()
+        .border_color(rgb(color))
+        .bg(rgb(color))
+        .text_color(rgb(0xffffff))
+        .child(label)
+        .map(|el| {
+            if enabled {
+                el.tab_index(0)
+                    .cursor_pointer()
+                    .hover(|s| s.opacity(0.9))
+                    .active(|s| s.opacity(0.75))
+                    .focus_visible(|s| s.border_color(rgb(FOCUS_COLOR)))
+            } else {
+                el.opacity(0.4)
+            }
+        })
+}
+
+fn checkbox(id: &'static str, label: &'static str, checked: bool, line: Hsla) -> Stateful<Div> {
+    div()
+        .id(id)
+        .role(Role::CheckBox)
+        .aria_label(label)
+        .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+        .tab_index(0)
+        .flex()
+        .items_center()
+        .gap_2()
+        .cursor_pointer()
+        .rounded_sm()
+        .border_1()
+        .border_color(gpui::transparent_black())
+        .focus_visible(|s| s.border_color(rgb(FOCUS_COLOR)))
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .size_4()
+                .rounded_sm()
+                .border_1()
+                .border_color(line)
+                .text_size(px(11.0))
+                .when(checked, |el| {
+                    el.bg(rgb(0x1976d2)).text_color(rgb(0xffffff)).child("✓")
+                }),
+        )
+        .child(label)
+}
+
+// ─── トレイ格納・復帰 ─────────────────────────────────────
+// gpui は Windows でのウィンドウ非表示に対応していないため、Win32 API を直接使う。
+// 描画中の再入を避けるため、非同期版の ShowWindowAsync を使う。
+
+fn hwnd(window: &Window) -> Option<HWND> {
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
+        _ => None,
+    }
+}
+
+fn hide_if_minimized(window: &Window) {
+    if let Some(hwnd) = hwnd(window) {
+        unsafe {
+            if IsIconic(hwnd).as_bool() {
+                let _ = ShowWindowAsync(hwnd, SW_HIDE);
             }
         }
     }
 }
 
-impl eframe::App for App {
-    fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
-        self.poll_events();
-
-        // トレイアクションの処理
-        if let Some(tray) = &self.tray {
-            match tray.poll() {
-                Some(TrayAction::Show) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-                    self.tray_hidden = false;
-                }
-                Some(TrayAction::Quit) => {
-                    ctx.send_viewport_cmd(egui::ViewportCommand::Close);
-                }
-                None => {}
-            }
-            // ブロック状態が変化したときのみツールチップを更新
-            if self.tray_blocking != Some(self.state.is_blocking) {
-                tray.update_tooltip(self.state.is_blocking);
-                self.tray_blocking = Some(self.state.is_blocking);
-            }
+fn restore_from_tray(window: &Window) {
+    if let Some(hwnd) = hwnd(window) {
+        unsafe {
+            let _ = ShowWindowAsync(hwnd, SW_RESTORE);
         }
-
-        // 最小化 → 非表示（トレイへ）、一度だけ送信
-        if ctx.input(|i| i.viewport().minimized.unwrap_or(false)) && !self.tray_hidden {
-            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
-            self.tray_hidden = true;
-        }
-
-        egui::CentralPanel::default().show(ctx, |ui| {
-            ui.add_space(8.0);
-
-            // 権限ラベル
-            let (priv_text, priv_color) = if self.state.is_admin {
-                ("✓ 管理者権限で実行中", Color32::DARK_GREEN)
-            } else {
-                ("⚠ 制限モード（管理者権限なし）", Color32::from_rgb(200, 120, 0))
-            };
-            ui.colored_label(priv_color, priv_text);
-
-            ui.add_space(6.0);
-
-            // ステータスラベル
-            let (status_text, status_color) = if !self.state.is_initialized {
-                ("初期化中...", Color32::GRAY)
-            } else if self.state.is_blocking {
-                ("IPv6ブロック: 有効", Color32::DARK_GREEN)
-            } else {
-                ("IPv6ブロック: 無効", Color32::RED)
-            };
-            ui.vertical_centered(|ui| {
-                ui.colored_label(status_color, egui::RichText::new(status_text).size(16.0).strong());
-            });
-
-            ui.add_space(10.0);
-
-            // トグルボタン
-            let toggle_enabled = self.state.is_initialized && self.state.is_admin && !self.state.is_busy;
-            let (toggle_text, toggle_color) = if !self.state.is_admin {
-                ("権限不足", Color32::GRAY)
-            } else if self.state.is_blocking {
-                ("無効化", Color32::from_rgb(244, 67, 54))
-            } else {
-                ("有効化", Color32::from_rgb(76, 175, 80))
-            };
-
-            ui.vertical_centered(|ui| {
-                ui.add_enabled_ui(toggle_enabled, |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new(toggle_text).color(Color32::WHITE).size(14.0),
-                            )
-                            .fill(toggle_color)
-                            .min_size(egui::vec2(120.0, 40.0)),
-                        )
-                        .clicked()
-                    {
-                        let cmd = if self.state.is_blocking {
-                            AppCommand::DisableBlocking
-                        } else {
-                            AppCommand::EnableBlocking
-                        };
-                        self.state.is_busy = true;
-                        self.state.message = "処理中...".into();
-                        self.state.message_color = Color32::GRAY;
-                        self.cmd_tx.send(cmd).ok();
-                    }
-                });
-            });
-
-            ui.add_space(8.0);
-
-            // 接続テストボタン
-            let test_enabled = self.state.is_blocking && !self.state.is_busy;
-            ui.vertical_centered(|ui| {
-                ui.add_enabled_ui(test_enabled, |ui| {
-                    if ui
-                        .add(
-                            egui::Button::new(
-                                egui::RichText::new("IPv6ブロック確認")
-                                    .color(Color32::WHITE)
-                                    .size(13.0),
-                            )
-                            .fill(Color32::from_rgb(33, 150, 243))
-                            .min_size(egui::vec2(140.0, 35.0)),
-                        )
-                        .clicked()
-                    {
-                        self.state.is_busy = true;
-                        self.state.message = "接続テスト中...".into();
-                        self.state.message_color = Color32::GRAY;
-                        self.cmd_tx.send(AppCommand::TestConnection).ok();
-                    }
-                });
-            });
-
-            ui.add_space(12.0);
-
-            // メッセージラベル
-            ui.vertical_centered(|ui| {
-                ui.colored_label(self.state.message_color, &self.state.message);
-            });
-
-            ui.add_space(8.0);
-            ui.separator();
-            ui.add_space(6.0);
-
-            // ─── 設定セクション ───────────────────────────────────
-
-            ui.label(egui::RichText::new("設定").strong());
-            ui.add_space(4.0);
-
-            // OS起動時に自動起動
-            let mut autostart_val = self.settings.autostart_with_windows;
-            if ui.checkbox(&mut autostart_val, "OS起動時に自動起動").changed() {
-                self.settings.autostart_with_windows = autostart_val;
-                self.settings.save();
-                let log = Arc::clone(&self.log);
-                let event_tx = self.event_tx.clone();
-                self.rt.spawn(spawn_blocking(move || {
-                    log.log(&format!(
-                        "自動起動設定変更: {}",
-                        if autostart_val { "有効化" } else { "無効化" }
-                    ));
-                    if let Err(e) = autostart::set_enabled(autostart_val) {
-                        log.log(&format!("自動起動設定エラー: {}", e));
-                        event_tx.send(AppEvent::Error(format!("自動起動設定エラー: {}", e))).ok();
-                    }
-                }));
-            }
-
-            ui.add_space(4.0);
-
-            // VRChat起動時に自動ブロック
-            let mut auto_block_val = self.settings.auto_block_with_vrchat;
-            if ui.checkbox(&mut auto_block_val, "VRChat起動時に自動ブロック").changed() {
-                self.settings.auto_block_with_vrchat = auto_block_val;
-                self.settings.save();
-                self.auto_block_flag.store(auto_block_val, Ordering::Relaxed);
-                self.log.log(&format!(
-                    "VRChat自動ブロック設定変更: {}",
-                    if auto_block_val { "有効化" } else { "無効化" }
-                ));
-            }
-
-            // VRChat 検出状態インジケーター
-            if self.settings.auto_block_with_vrchat {
-                ui.add_space(2.0);
-                let (text, color) = if self.state.vrchat_running {
-                    ("  VRChat: 実行中", Color32::DARK_GREEN)
-                } else {
-                    ("  VRChat: 未検出", Color32::GRAY)
-                };
-                ui.colored_label(color, text);
-            }
-        });
     }
+    window.activate_window();
 }
 
 // ─── ワーカー関数 ──────────────────────────────────────────
