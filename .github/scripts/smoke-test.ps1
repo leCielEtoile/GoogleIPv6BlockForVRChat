@@ -10,9 +10,13 @@ foreach ($required in 'requireAdministrator', 'Microsoft.Windows.Common-Controls
     if (-not $text.Contains($required)) { throw "マニフェストに $required がありません" }
 }
 
-$dir = Join-Path ([System.IO.Path]::GetTempPath()) "smoke-$([guid]::NewGuid())"
-New-Item -ItemType Directory $dir | Out-Null
-$process = Start-Process $Exe -WorkingDirectory $dir -PassThru
+$root = Join-Path ([System.IO.Path]::GetTempPath()) "smoke-$([guid]::NewGuid())"
+$dir = "$root/app"
+# exe のフォルダー以外に書き込まないことを確かめるため、別の場所を作業フォルダーにする
+$cwd = "$root/cwd"
+New-Item -ItemType Directory $dir, $cwd | Out-Null
+$Exe = (Copy-Item $Exe $dir -PassThru).FullName
+$process = Start-Process $Exe -WorkingDirectory $cwd -PassThru
 # 終了後に ExitCode を読めるよう、ハンドルを保持する
 $null = $process.Handle
 
@@ -38,6 +42,9 @@ try {
     if (-not $process.CloseMainWindow()) { throw 'ウィンドウを閉じられませんでした' }
     if (-not $process.WaitForExit(15000)) { throw 'ウィンドウを閉じても終了しませんでした' }
     if ($process.ExitCode -ne 0) { throw "異常終了しました (コード $($process.ExitCode))" }
+    if (Get-ChildItem $cwd) { throw "作業フォルダーに書き込まれました: $(Get-ChildItem $cwd)" }
+    $written = (Get-ChildItem $dir -Exclude (Split-Path $Exe -Leaf)).Name
+    if ("$written" -ne 'Logs') { throw "exe のフォルダーに想定外のファイルがあります: $written" }
     Write-Host '起動、初期化、終了を確認しました'
 }
 finally {

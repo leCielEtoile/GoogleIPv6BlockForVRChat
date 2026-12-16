@@ -4,9 +4,12 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::{
+    path::PathBuf,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc,
+    },
 };
 use tokio::{runtime::Handle, sync::mpsc, task::spawn_blocking};
 use windows::Win32::{
@@ -102,13 +105,18 @@ pub struct AppView {
     event_tx: mpsc::UnboundedSender<AppEvent>,
     tray: Option<TrayHandle>,
     settings: Settings,
+    data_dir: PathBuf,
     auto_block_flag: Arc<AtomicBool>,
     log: Arc<LogManager>,
     rt: Handle,
     font: SharedString,
 }
 
-pub fn open_window(cx: &mut gpui::App, rt: Handle) -> Task<gpui::Result<WindowHandle<AppView>>> {
+pub fn open_window(
+    cx: &mut gpui::App,
+    rt: Handle,
+    data_dir: PathBuf,
+) -> Task<gpui::Result<WindowHandle<AppView>>> {
     let bounds = Bounds::centered(None, size(px(400.0), px(475.0)), cx);
     cx.open_window(
         WindowOptions {
@@ -120,17 +128,17 @@ pub fn open_window(cx: &mut gpui::App, rt: Handle) -> Task<gpui::Result<WindowHa
             is_resizable: false,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| AppView::new(window, cx, rt)),
+        move |window, cx| cx.new(|cx| AppView::new(window, cx, rt, data_dir)),
     )
 }
 
 impl AppView {
-    fn new(window: &mut Window, cx: &mut Context<Self>, rt: Handle) -> Self {
+    fn new(window: &mut Window, cx: &mut Context<Self>, rt: Handle, data_dir: PathBuf) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AppCommand>();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
         let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayAction>();
 
-        let log = Arc::new(LogManager::new());
+        let log = Arc::new(LogManager::new(&data_dir));
 
         // バックグラウンドワーカー
         let log_worker = Arc::clone(&log);
@@ -152,7 +160,7 @@ impl AppView {
         });
 
         // 設定読み込み
-        let settings = Settings::load();
+        let settings = Settings::load(&data_dir);
         let auto_block_flag = Arc::new(AtomicBool::new(settings.auto_block_with_vrchat));
 
         // VRChat 監視タスク
@@ -260,6 +268,7 @@ impl AppView {
             event_tx,
             tray,
             settings,
+            data_dir,
             auto_block_flag,
             log,
             rt,
@@ -402,10 +411,17 @@ impl AppView {
         }
     }
 
+    fn save_settings(&mut self) {
+        if let Err(e) = self.settings.save(&self.data_dir) {
+            self.log.log(&format!("設定保存エラー: {e}"));
+            self.set_message(format!("設定を保存できませんでした: {e}"), Tone::Error);
+        }
+    }
+
     fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
         let enabled = !self.settings.autostart_with_windows;
         self.settings.autostart_with_windows = enabled;
-        self.settings.save();
+        self.save_settings();
         let log = Arc::clone(&self.log);
         let event_tx = self.event_tx.clone();
         self.rt.spawn_blocking(move || {
@@ -424,7 +440,7 @@ impl AppView {
     fn toggle_auto_block(&mut self, cx: &mut Context<Self>) {
         let enabled = !self.settings.auto_block_with_vrchat;
         self.settings.auto_block_with_vrchat = enabled;
-        self.settings.save();
+        self.save_settings();
         self.auto_block_flag.store(enabled, Ordering::Relaxed);
         self.log.log(&format!(
             "VRChat自動ブロック設定変更: {}",

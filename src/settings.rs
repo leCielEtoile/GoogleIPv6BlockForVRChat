@@ -1,4 +1,5 @@
 use serde::{Deserialize, Serialize};
+use std::path::Path;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Settings {
@@ -8,18 +9,19 @@ pub struct Settings {
     pub auto_block_with_vrchat: bool,
 }
 
+const FILE_NAME: &str = "settings.json";
+
 impl Settings {
-    pub fn load() -> Self {
-        std::fs::read_to_string("settings.json")
+    pub fn load(data_dir: &Path) -> Self {
+        std::fs::read_to_string(data_dir.join(FILE_NAME))
             .ok()
             .and_then(|s| serde_json::from_str(&s).ok())
             .unwrap_or_default()
     }
 
-    pub fn save(&self) {
-        if let Ok(data) = serde_json::to_string_pretty(self) {
-            std::fs::write("settings.json", data).ok();
-        }
+    pub fn save(&self, data_dir: &Path) -> std::io::Result<()> {
+        let data = serde_json::to_string_pretty(self)?;
+        std::fs::write(data_dir.join(FILE_NAME), data)
     }
 }
 
