@@ -1,0 +1,25 @@
+# 依存クレートのライセンスと入手元の検査(cargo-deny)
+# 脆弱性は auto-release.yml と Dependabot が扱う。PR と無関係な勧告でマージが止まらないよう、ここでは検査しない
+[graph]
+targets = ["x86_64-pc-windows-msvc"]
+
+[licenses]
+# about.toml の accepted とそろえる
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "ISC",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "Zlib",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "allow"
+wildcards = "deny"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
