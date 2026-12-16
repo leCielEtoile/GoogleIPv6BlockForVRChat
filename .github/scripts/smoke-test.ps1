@@ -74,6 +74,7 @@ if (-not $IncludeAutostart) { return }
 $run = 'HKCU:\Software\Microsoft\Windows\CurrentVersion\Run'
 try {
     # v2.0.0 の登録が残っている状態から始める
+    if (-not (Test-Path $run)) { New-Item $run | Out-Null }
     Set-ItemProperty $run -Name $name -Value "`"$Exe`""
     Remove-Item "$dir/Logs" -Recurse
     Test-App (Start-Process $Exe -WorkingDirectory $cwd -PassThru) '新しい方式に移行しました'

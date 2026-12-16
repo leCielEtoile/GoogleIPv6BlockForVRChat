@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: 脆弱性の報告
+    url: https://github.com/leCielEtoile/GoogleIPv6BlockForVRChat/security/advisories/new
+    about: 公開の Issue には書かず、非公開のフォームから報告してください。
