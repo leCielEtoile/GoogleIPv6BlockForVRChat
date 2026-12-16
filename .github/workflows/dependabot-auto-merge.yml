@@ -1,7 +1,8 @@
 name: Dependabot auto-merge
 
-# 書き込み権限を使うため pull_request_target で動かす。PR のコードは取得も実行もしないこと
-on: pull_request_target
+# 書き込み権限を持つため、PR のコードは取得も実行もしないこと。
+# 公開リポジトリの pull_request_target は GitHub が既定でブロックするため、pull_request を使う
+on: pull_request
 
 permissions:
   contents: write
