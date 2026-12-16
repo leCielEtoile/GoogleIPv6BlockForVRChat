@@ -21,13 +21,32 @@
 
 ## バージョンの管理
 
-番号は Git のタグだけで決める。`release.yml` がタグから環境変数 `APP_VERSION` を設定し、`build.rs` が exe に埋め込む。`Cargo.toml` の `version` は常に `0.0.0` とし、手元でビルドした exe も `0.0.0` になる。
+番号は Git のタグだけで決める。`build.yml` がタグから環境変数 `APP_VERSION` を設定し、`build.rs` が exe に埋め込む。`Cargo.toml` の `version` は常に `0.0.0` とし、手元でビルドした exe も `0.0.0` になる。
 
 ## 手動の公開(メジャー、マイナー、不具合修正のパッチ)
 
 1. `main` で[動作確認](DEPENDENCIES.md#動作確認)を行う。
 2. `main` に `vX.Y.Z` のタグを付けて push する。`release.yml` がテストと起動確認を行い、成功すれば GitHub Release を作成する。
 3. Release に exe が添付されていることを確認する。
+
+公開した Release は変更できない(GitHub の immutable releases)。誤りがあれば、番号を上げて公開し直す。
+
+## 公開処理の構成
+
+| ジョブ | 内容 | 権限 |
+|---|---|---|
+| ビルド(`build.yml`、PR と共通) | 検査、テスト、ビルド、起動確認 | 読み取りのみ |
+| 公開(`release.yml`) | ビルド元の証明(attestation)、下書きの作成、公開 | 書き込み |
+
+ビルドでは依存クレートのコードが動くため、書き込み権限を渡さない。公開のジョブでは、リポジトリのコードを取得も実行もしない。
+
+公開処理だけを試すには、Actions の画面から `Release` を `main` で実行する。`v0.0.0` の下書きを作り、すぐに削除する。ビルド元の証明は、公開の記録が残って取り消せないため、このときは行わない。
+
+利用者は、exe がこのリポジトリでビルドされたことを次のコマンドで確認できる。
+
+```
+gh attestation verify GoogleIPv6BlockForVRChat-vX.Y.Z.exe --repo leCielEtoile/GoogleIPv6BlockForVRChat
+```
 
 ## 自動の公開(脆弱性対応のパッチ)
 

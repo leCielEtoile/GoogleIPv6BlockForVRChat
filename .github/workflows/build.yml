@@ -5,19 +5,44 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  # release.yml から呼び出す。公開するものと PR で検証するものを同じ手順で作る
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+
+permissions:
+  contents: read
 
 jobs:
   build:
     runs-on: windows-latest
+    env:
+      TAG: ${{ inputs.tag || 'v0.0.0' }}
 
     steps:
+      - name: Set version from tag
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "タグは vX.Y.Z の形式にしてください: $env:TAG" }
+          "APP_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+        shell: pwsh
+
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
 
       - name: Install Rust (rust-toolchain.toml)
         run: rustup toolchain install
 
+      # ほかの実行が書き換えたものを公開物に混ぜないよう、公開時は使わない
       - name: Cache cargo
+        if: '!inputs.tag'
         uses: actions/cache@v6.1.0
         with:
           path: |
@@ -48,9 +73,18 @@ jobs:
         run: ./.github/scripts/smoke-test.ps1 target/release/GoogleIPv6BlockForVRChat.exe
         shell: pwsh
 
+      - name: Rename exe with version
+        run: |
+          $exe = 'target/release/GoogleIPv6BlockForVRChat.exe'
+          $actual = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($actual -ne "$env:APP_VERSION.0") { throw "exe のバージョンがタグと一致しません: $actual" }
+          Copy-Item $exe "GoogleIPv6BlockForVRChat-$env:TAG.exe"
+        shell: pwsh
+
       - name: Upload artifact
         uses: actions/upload-artifact@v7.0.2
         with:
           name: GoogleIPv6BlockForVRChat
-          path: target/release/GoogleIPv6BlockForVRChat.exe
+          path: GoogleIPv6BlockForVRChat-${{ env.TAG }}.exe
+          if-no-files-found: error
           retention-days: 30
