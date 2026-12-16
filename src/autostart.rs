@@ -109,6 +109,7 @@ try {{
     Get-ScheduledTask -TaskName {name} -TaskPath '\\' -ErrorAction SilentlyContinue |
         Unregister-ScheduledTask -Confirm:$false
     Remove-ItemProperty -Path '{RUN_KEY}' -Name {name} -ErrorAction SilentlyContinue
+    exit 0 # 値がなくても成功とする
 }} catch {{
     Write-Output \"CATCH: $($_.Exception.Message)\"
     exit 1
@@ -144,6 +145,7 @@ try {{
     }}
     Register-ScheduledTask @task -Force | Out-Null
     Remove-ItemProperty -Path '{RUN_KEY}' -Name {name} -ErrorAction SilentlyContinue
+    exit 0 # 値がなくても成功とする
 }} catch {{
     Write-Output \"CATCH: $($_.Exception.Message)\"
     exit 1
