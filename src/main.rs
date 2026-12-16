@@ -19,7 +19,9 @@ use windows::{
         System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
         UI::{
             Shell::ShellExecuteW,
-            WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL},
+            WindowsAndMessaging::{
+                MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
+            },
         },
     },
 };

@@ -50,7 +50,8 @@ fn parse_ipv6_ranges(json: &str) -> Result<Vec<String>, serde_json::Error> {
 }
 
 pub fn is_valid_ipv6_cidr(cidr: &str) -> bool {
-    let Some((addr, prefix)) = cidr.split_once('/') else { return false };
-    addr.parse::<std::net::Ipv6Addr>().is_ok()
-        && prefix.parse::<u8>().map_or(false, |p| p <= 128)
+    let Some((addr, prefix)) = cidr.split_once('/') else {
+        return false;
+    };
+    addr.parse::<std::net::Ipv6Addr>().is_ok() && prefix.parse::<u8>().map_or(false, |p| p <= 128)
 }

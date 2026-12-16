@@ -9,6 +9,7 @@ fn main() {
         res.set("ProductName", "Google IPv6 Block Tool for VRChat");
         res.set("FileVersion", "2.0.0.0");
         res.set("ProductVersion", "2.0.0.0");
-        res.compile().expect("Windowsリソースのコンパイルに失敗しました");
+        res.compile()
+            .expect("Windowsリソースのコンパイルに失敗しました");
     }
 }

@@ -18,7 +18,10 @@ impl LogManager {
         let ts = utc_timestamp_str();
         let current_file = log_dir.join(format!("{}_UTC.log", ts));
 
-        let mgr = Self { log_dir, current_file };
+        let mgr = Self {
+            log_dir,
+            current_file,
+        };
         mgr.rotate_logs();
         mgr.log("ログ開始");
         mgr
@@ -42,13 +45,19 @@ impl LogManager {
     }
 
     fn append(&self, text: &str) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.current_file) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.current_file)
+        {
             f.write_all(text.as_bytes()).ok();
         }
     }
 
     fn rotate_logs(&self) {
-        let Ok(entries) = fs::read_dir(&self.log_dir) else { return };
+        let Ok(entries) = fs::read_dir(&self.log_dir) else {
+            return;
+        };
         let mut files: Vec<PathBuf> = entries
             .filter_map(|e| e.ok())
             .map(|e| e.path())
@@ -56,7 +65,9 @@ impl LogManager {
             .collect();
 
         files.sort_by_key(|p| {
-            fs::metadata(p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH)
         });
         files.reverse();
 
@@ -92,7 +103,10 @@ fn utc_format(t: SystemTime) -> String {
     let hour = (secs / 3600) % 24;
     let days = secs / 86400;
     let (y, mo, d) = days_to_ymd(days);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, mo, d, hour, min, sec)
+    format!(
+        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
+        y, mo, d, hour, min, sec
+    )
 }
 
 fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
@@ -108,10 +122,25 @@ fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
         year += 1;
     }
     let leap = is_leap(year);
-    let month_days: [u64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let month_days: [u64; 12] = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut month = 1u64;
     for &md in &month_days {
-        if days < md { break; }
+        if days < md {
+            break;
+        }
         days -= md;
         month += 1;
     }

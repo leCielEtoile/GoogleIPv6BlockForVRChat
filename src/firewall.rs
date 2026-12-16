@@ -73,18 +73,21 @@ pub async fn disable_blocking() -> Result<(), FirewallError> {
 
 async fn run_powershell(script: &str) -> Result<String, FirewallError> {
     let child = Command::new("powershell.exe")
-        .args(["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", script])
+        .args([
+            "-ExecutionPolicy",
+            "Bypass",
+            "-NoProfile",
+            "-Command",
+            script,
+        ])
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| FirewallError::Timeout)??;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .map_err(|_| FirewallError::Timeout)??;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
