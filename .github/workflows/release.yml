@@ -58,6 +58,13 @@ jobs:
         with:
           subject-path: dist/*.exe
 
+      - name: Attest SBOM
+        if: env.DRY_RUN == 'false'
+        uses: actions/attest@v4.2.2
+        with:
+          subject-path: dist/*.exe
+          sbom-path: dist/GoogleIPv6BlockForVRChat-${{ env.TAG }}.cdx.json
+
       # 変更禁止のリリースには後からファイルを足せないため、下書きにそろえてから公開する
       - name: Create GitHub Release
         env:

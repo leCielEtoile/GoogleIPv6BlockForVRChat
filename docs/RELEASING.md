@@ -27,7 +27,10 @@
 
 1. `main` で[動作確認](DEPENDENCIES.md#動作確認)を行う。
 2. `main` に `vX.Y.Z` のタグを付けて push する。`release.yml` がテストと起動確認を行い、成功すれば GitHub Release を作成する。
-3. Release に exe が添付されていることを確認する。
+3. Release に次の 3 つが添付されていることを確認する。
+   - `GoogleIPv6BlockForVRChat-vX.Y.Z.exe`
+   - `GoogleIPv6BlockForVRChat-vX.Y.Z.cdx.json`(SBOM。CycloneDX 形式の部品一覧)
+   - `THIRD-PARTY-LICENSES.txt`(依存クレートのライセンス本文。表示義務のため必須)
 
 公開した Release は変更できない(GitHub の immutable releases)。誤りがあれば、番号を上げて公開し直す。
 
@@ -35,8 +38,8 @@
 
 | ジョブ | 内容 | 権限 |
 |---|---|---|
-| ビルド(`build.yml`、PR と共通) | 検査、テスト、ビルド、起動確認 | 読み取りのみ |
-| 公開(`release.yml`) | ビルド元の証明(attestation)、下書きの作成、公開 | 書き込み |
+| ビルド(`build.yml`、PR と共通) | 検査、テスト、ビルド、起動確認、SBOM とライセンス本文の生成 | 読み取りのみ |
+| 公開(`release.yml`) | ビルド元と SBOM の証明(attestation)、下書きの作成、公開 | 書き込み |
 
 ビルドでは依存クレートのコードが動くため、書き込み権限を渡さない。公開のジョブでは、リポジトリのコードを取得も実行もしない。
 
