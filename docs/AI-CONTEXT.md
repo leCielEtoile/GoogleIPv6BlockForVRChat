@@ -55,6 +55,8 @@ GUI thread (gpui)            Background tokio task
 - `AppState` holds all display state; updated only from `handle_event()`, which a gpui foreground task calls for each received event.
 - IPv6 CIDR list is fetched once at startup and cached in the worker (`ipv6_cache: Vec<Ipv6Cidr>`).
 - `Status` encodes both progress and blocking state; buttons and the VRChat watcher can only start an `Operation` that `Status` returns.
+- `VRChatLink` keeps VRChat changes detected while busy and applies the latest state once idle. Without a pending change it never acts, so manual toggles are respected.
+- A failed initialization retries automatically with increasing delay (10 s to 10 min); the toggle button becomes "再試行".
 
 ## Firewall Management
 

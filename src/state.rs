@@ -1,5 +1,7 @@
 //! ブロック操作の状態遷移。画面や OS に依存しないため、単体でテストできる。
 
+use std::time::Duration;
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Blocking {
     On,
@@ -14,6 +16,37 @@ pub enum Status {
     InitializeFailed,
     Idle(Blocking),
     Working(Blocking),
+}
+
+/// VRChat の状態と、それに合わせた操作の要否。
+/// 初期化中や処理中の変化は覚えておき、手が空いたときに最新の状態で判断し直す。
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct VRChatLink {
+    running: bool,
+    pending: bool,
+}
+
+impl VRChatLink {
+    pub fn is_running(self) -> bool {
+        self.running
+    }
+
+    /// VRChat が起動または終了したとき。始めるべき操作を返す。
+    pub fn changed(&mut self, running: bool, status: Status) -> Option<Operation> {
+        self.running = running;
+        self.pending = true;
+        self.settled(status)
+    }
+
+    /// 初期化や操作が終わったとき。変化を保留していれば、始めるべき操作を返す。
+    /// 保留がなければ何もしないので、利用者が手動で切り替えた状態は変えない。
+    pub fn settled(&mut self, status: Status) -> Option<Operation> {
+        if !self.pending || !matches!(status, Status::Idle(_)) {
+            return None;
+        }
+        self.pending = false;
+        status.vrchat_operation(self.running)
+    }
 }
 
 /// 利用者または VRChat の検出によって始める操作。
@@ -53,7 +86,7 @@ impl Status {
     }
 
     /// VRChat の起動・終了に合わせて始める操作。
-    pub fn vrchat_operation(self, running: bool) -> Option<Operation> {
+    fn vrchat_operation(self, running: bool) -> Option<Operation> {
         match (self, running) {
             (Self::Idle(Blocking::Off), true) => Some(Operation::Enable),
             (Self::Idle(Blocking::On), false) => Some(Operation::Disable),
@@ -77,6 +110,14 @@ impl Status {
             Self::Initializing | Self::InitializeFailed => self,
         }
     }
+}
+
+/// 初期化に失敗した後、自動で再試行するまでの時間。通信が長く途絶えても負荷をかけないよう延ばす。
+pub fn retry_delay(failures: u32) -> Duration {
+    const MAX: Duration = Duration::from_mins(10);
+    Duration::from_secs(10)
+        .saturating_mul(2u32.saturating_pow(failures))
+        .min(MAX)
 }
 
 #[cfg(test)]
@@ -134,6 +175,50 @@ mod tests {
         assert_eq!(on.vrchat_operation(false), Some(Operation::Disable));
         assert_eq!(on.vrchat_operation(true), None);
         assert_eq!(off.vrchat_operation(false), None);
+    }
+
+    #[test]
+    fn applies_changes_detected_while_busy_once_idle() {
+        let mut link = VRChatLink::default();
+        assert_eq!(link.changed(true, Status::Initializing), None);
+        assert_eq!(link.settled(Status::InitializeFailed), None);
+        let idle = Status::Idle(Blocking::Off);
+        assert_eq!(link.settled(idle), Some(Operation::Enable));
+        assert_eq!(link.settled(idle), None);
+
+        assert_eq!(link.changed(false, Status::Working(Blocking::Off)), None);
+        assert_eq!(
+            link.settled(Status::Idle(Blocking::On)),
+            Some(Operation::Disable)
+        );
+    }
+
+    #[test]
+    fn ignores_vrchat_that_started_and_quit_while_busy() {
+        let mut link = VRChatLink::default();
+        assert_eq!(link.changed(true, Status::Initializing), None);
+        assert_eq!(link.changed(false, Status::Initializing), None);
+        assert_eq!(link.settled(Status::Idle(Blocking::Off)), None);
+    }
+
+    #[test]
+    fn respects_manual_changes_while_vrchat_is_running() {
+        let mut link = VRChatLink::default();
+        assert_eq!(
+            link.changed(true, Status::Idle(Blocking::Off)),
+            Some(Operation::Enable)
+        );
+        assert_eq!(link.settled(Status::Idle(Blocking::On)), None);
+        // 利用者が手動で無効化した
+        assert_eq!(link.settled(Status::Idle(Blocking::Off)), None);
+    }
+
+    #[test]
+    fn waits_longer_after_each_failure() {
+        assert_eq!(retry_delay(0), Duration::from_secs(10));
+        assert_eq!(retry_delay(1), Duration::from_secs(20));
+        assert_eq!(retry_delay(20), Duration::from_mins(10));
+        assert_eq!(retry_delay(u32::MAX), Duration::from_mins(10));
     }
 
     #[test]

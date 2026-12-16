@@ -23,7 +23,7 @@ use crate::{
     log_manager::LogManager,
     process_monitor,
     settings::Settings,
-    state::{Blocking, Operation, Status},
+    state::{retry_delay, Blocking, Operation, Status, VRChatLink},
     tray::{TrayAction, TrayHandle},
     update_check::{self, Trigger, UpdateState, Version},
 };
@@ -95,7 +95,7 @@ struct AppState {
     status: Status,
     message: SharedString,
     message_tone: Tone,
-    vrchat_running: bool,
+    vrchat: VRChatLink,
     update: UpdateState,
 }
 
@@ -110,6 +110,9 @@ pub struct AppView {
     log: Arc<LogManager>,
     rt: Handle,
     font: SharedString,
+    initialize_failures: u32,
+    /// 初期化の自動再試行の待機。破棄すると取り消される。
+    retry: Option<Task<()>>,
 }
 
 pub fn open_window(
@@ -210,7 +213,7 @@ impl AppView {
         cx.spawn(async move |this, cx| {
             while let Some(event) = event_rx.recv().await {
                 let updated = this.update(cx, |this, cx| {
-                    this.handle_event(event);
+                    this.handle_event(event, cx);
                     cx.notify();
                 });
                 if updated.is_err() {
@@ -261,7 +264,7 @@ impl AppView {
                 status: Status::Initializing,
                 message: "初期化中...".into(),
                 message_tone: Tone::Muted,
-                vrchat_running: false,
+                vrchat: VRChatLink::default(),
                 update: UpdateState::NotChecked,
             },
             cmd_tx,
@@ -273,6 +276,8 @@ impl AppView {
             log,
             rt,
             font,
+            initialize_failures: 0,
+            retry: None,
         }
     }
 
@@ -294,15 +299,57 @@ impl AppView {
         self.cmd_tx.send(AppCommand::Run(operation)).ok();
     }
 
-    fn handle_event(&mut self, event: AppEvent) {
+    fn initialize(&mut self) {
+        self.state.status = Status::Initializing;
+        self.set_message("初期化中...", Tone::Muted);
+        self.cmd_tx.send(AppCommand::Initialize).ok();
+    }
+
+    fn schedule_retry(&mut self, cx: &mut Context<Self>) {
+        let delay = retry_delay(self.initialize_failures);
+        self.initialize_failures = self.initialize_failures.saturating_add(1);
+        self.retry = Some(cx.spawn(async move |this, cx| {
+            cx.background_executor().timer(delay).await;
+            this.update(cx, |this, cx| {
+                this.initialize();
+                cx.notify();
+            })
+            .ok();
+        }));
+    }
+
+    fn retry_now(&mut self, cx: &mut Context<Self>) {
+        // 再描画前の連打で二重に始めないよう、押下時にも判定する
+        if self.state.status == Status::InitializeFailed {
+            self.retry = None;
+            self.initialize();
+            cx.notify();
+        }
+    }
+
+    fn follow_vrchat(&mut self, operation: Option<Operation>) {
+        let Some(operation) = operation else {
+            return;
+        };
+        let message = if self.state.vrchat.is_running() {
+            "VRChat検出: IPv6ブロックを有効化中..."
+        } else {
+            "VRChat終了: IPv6ブロックを無効化中..."
+        };
+        self.start(operation, message);
+    }
+
+    fn handle_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
             AppEvent::InitializeDone { blocking, ip_count } => {
+                self.initialize_failures = 0;
                 self.set_idle(blocking);
                 self.set_message(format!("初期化完了 (IPv6範囲: {ip_count}件)"), Tone::Muted);
             }
             AppEvent::InitializeFailed(msg) => {
                 self.state.status = Status::InitializeFailed;
-                self.set_message(format!("エラー: {msg}"), Tone::Error);
+                self.set_message(format!("エラー: {msg}\n自動で再試行します。"), Tone::Error);
+                self.schedule_retry(cx);
             }
             AppEvent::BlockingEnabled => {
                 self.set_idle(Blocking::On);
@@ -325,17 +372,10 @@ impl AppView {
                 self.set_message(format!("エラー: {msg}"), Tone::Error);
             }
             AppEvent::VRChatStateChanged { running } => {
-                self.state.vrchat_running = running;
-                if !self.settings.auto_block_with_vrchat {
-                    return;
-                }
-                if let Some(operation) = self.state.status.vrchat_operation(running) {
-                    let message = if running {
-                        "VRChat検出: IPv6ブロックを有効化中..."
-                    } else {
-                        "VRChat終了: IPv6ブロックを無効化中..."
-                    };
-                    self.start(operation, message);
+                // 設定をオフにする直前に検出したものは捨てる
+                if self.settings.auto_block_with_vrchat {
+                    let operation = self.state.vrchat.changed(running, self.state.status);
+                    self.follow_vrchat(operation);
                 }
             }
             // 進行中のブロック操作とは無関係のため、状態は変えない
@@ -344,6 +384,10 @@ impl AppView {
             }
             AppEvent::UpdateChecked { latest, trigger } => self.apply_update_check(latest, trigger),
         }
+
+        // 初期化中や処理中に VRChat の状態が変わっていれば、手が空いた時点で反映する
+        let operation = self.state.vrchat.settled(self.state.status);
+        self.follow_vrchat(operation);
     }
 
     fn apply_update_check(&mut self, latest: Option<Version>, trigger: Trigger) {
@@ -442,6 +486,9 @@ impl AppView {
         self.settings.auto_block_with_vrchat = enabled;
         self.save_settings();
         self.auto_block_flag.store(enabled, Ordering::Relaxed);
+        if !enabled {
+            self.state.vrchat = VRChatLink::default();
+        }
         self.log.log(&format!(
             "VRChat自動ブロック設定変更: {}",
             if enabled { "有効化" } else { "無効化" }
@@ -481,7 +528,10 @@ impl Render for AppView {
             }
         };
 
-        let (toggle_text, toggle_color) = if self.state.is_admin {
+        let can_retry = self.state.status == Status::InitializeFailed;
+        let (toggle_text, toggle_color) = if can_retry {
+            ("再試行", 0x1976d2)
+        } else if self.state.is_admin {
             match self.state.status.blocking() {
                 Some(Blocking::On) => ("無効化", 0xd32f2f),
                 Some(Blocking::Off) | None => ("有効化", 0x2e7d32),
@@ -528,11 +578,17 @@ impl Render for AppView {
                             "toggle",
                             toggle_text,
                             toggle_color,
-                            self.toggle_operation().is_some(),
+                            can_retry || self.toggle_operation().is_some(),
                         )
                         .w(px(140.0))
                         .h(px(40.0))
-                        .on_click(cx.listener(|this, _, _, cx| this.toggle_blocking(cx))),
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            if can_retry {
+                                this.retry_now(cx);
+                            } else {
+                                this.toggle_blocking(cx);
+                            }
+                        })),
                     )
                     .child(
                         button(
@@ -587,7 +643,7 @@ impl Render for AppView {
                     )
                     .when(self.settings.auto_block_with_vrchat, |el| {
                         // VRChat 検出状態インジケーター
-                        let (text, tone) = if self.state.vrchat_running {
+                        let (text, tone) = if self.state.vrchat.is_running() {
                             ("VRChat: 実行中", Tone::Ok)
                         } else {
                             ("VRChat: 未検出", Tone::Muted)
