@@ -4,12 +4,9 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::{
-    path::PathBuf,
-    sync::{
-        atomic::{AtomicBool, Ordering},
-        Arc,
-    },
+use std::sync::{
+    atomic::{AtomicBool, Ordering},
+    Arc,
 };
 use tokio::{runtime::Handle, sync::mpsc, task::spawn_blocking};
 use windows::Win32::{
@@ -18,12 +15,14 @@ use windows::Win32::{
 };
 
 use crate::{
-    autostart, connection_test, firewall,
+    autostart::{Autostart, AutostartError, Registration},
+    connection_test, firewall,
     google_ip::{self, Ipv6Cidr},
+    launch::Launch,
     log_manager::LogManager,
     process_monitor,
     settings::Settings,
-    state::{retry_delay, Blocking, Operation, Status, VRChatLink},
+    state::{retry_delay, AutostartState, Blocking, Operation, Status, VRChatLink},
     tray::{TrayAction, TrayHandle},
     update_check::{self, Trigger, UpdateState, Version},
 };
@@ -58,7 +57,10 @@ pub enum AppEvent {
     VRChatStateChanged {
         running: bool,
     },
-    AutostartFailed(String),
+    AutostartUpdated {
+        registration: Registration,
+        message: Option<(String, Tone)>,
+    },
     UpdateChecked {
         latest: Option<Version>,
         trigger: Trigger,
@@ -67,7 +69,7 @@ pub enum AppEvent {
 
 /// 文字色の意味。実際の色はライト/ダークに応じて決める。
 #[derive(Clone, Copy)]
-enum Tone {
+pub enum Tone {
     Muted,
     Ok,
     Warn,
@@ -96,6 +98,7 @@ struct AppState {
     message: SharedString,
     message_tone: Tone,
     vrchat: VRChatLink,
+    autostart: AutostartState,
     update: UpdateState,
 }
 
@@ -105,7 +108,8 @@ pub struct AppView {
     event_tx: mpsc::UnboundedSender<AppEvent>,
     tray: Option<TrayHandle>,
     settings: Settings,
-    data_dir: PathBuf,
+    autostart: Arc<Autostart>,
+    launch: Arc<Launch>,
     auto_block_flag: Arc<AtomicBool>,
     log: Arc<LogManager>,
     rt: Handle,
@@ -118,9 +122,10 @@ pub struct AppView {
 pub fn open_window(
     cx: &mut gpui::App,
     rt: Handle,
-    data_dir: PathBuf,
+    autostart: Autostart,
+    launch: Launch,
 ) -> Task<gpui::Result<WindowHandle<AppView>>> {
-    let bounds = Bounds::centered(None, size(px(400.0), px(475.0)), cx);
+    let bounds = Bounds::centered(None, size(px(400.0), px(500.0)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -131,17 +136,23 @@ pub fn open_window(
             is_resizable: false,
             ..Default::default()
         },
-        move |window, cx| cx.new(|cx| AppView::new(window, cx, rt, data_dir)),
+        move |window, cx| cx.new(|cx| AppView::new(window, cx, rt, autostart, launch)),
     )
 }
 
 impl AppView {
-    fn new(window: &mut Window, cx: &mut Context<Self>, rt: Handle, data_dir: PathBuf) -> Self {
+    fn new(
+        window: &mut Window,
+        cx: &mut Context<Self>,
+        rt: Handle,
+        autostart: Autostart,
+        launch: Launch,
+    ) -> Self {
         let (cmd_tx, mut cmd_rx) = mpsc::unbounded_channel::<AppCommand>();
         let (event_tx, mut event_rx) = mpsc::unbounded_channel::<AppEvent>();
         let (tray_tx, mut tray_rx) = mpsc::unbounded_channel::<TrayAction>();
 
-        let log = Arc::new(LogManager::new(&data_dir));
+        let log = Arc::new(LogManager::new(&launch.data_dir));
 
         // バックグラウンドワーカー
         let log_worker = Arc::clone(&log);
@@ -163,7 +174,7 @@ impl AppView {
         });
 
         // 設定読み込み
-        let settings = Settings::load(&data_dir);
+        let settings = Settings::load(&launch.data_dir);
         let auto_block_flag = Arc::new(AtomicBool::new(settings.auto_block_with_vrchat));
 
         // VRChat 監視タスク
@@ -202,12 +213,22 @@ impl AppView {
             });
         }
 
-        // 起動時にレジストリキーを設定と同期（true なら確保）
-        if settings.autostart_with_windows {
-            rt.spawn_blocking(|| {
-                autostart::set_enabled(true).ok();
-            });
-        }
+        // 登録済みの自動起動を、現在の exe とフォルダーに合わせる
+        let autostart = Arc::new(autostart);
+        let launch = Arc::new(launch);
+        rt.spawn({
+            let (autostart, launch) = (Arc::clone(&autostart), Arc::clone(&launch));
+            let (log, event_tx) = (Arc::clone(&log), event_tx.clone());
+            async move {
+                let result = autostart.refresh(&launch).await.map(|previous| {
+                    (previous == Registration::LegacyRunKey)
+                        .then_some("自動起動の登録を新しい方式に移行しました。")
+                });
+                event_tx
+                    .send(autostart_updated(&autostart, &log, result).await)
+                    .ok();
+            }
+        });
 
         // ワーカーからの通知を画面へ反映
         cx.spawn(async move |this, cx| {
@@ -265,13 +286,15 @@ impl AppView {
                 message: "初期化中...".into(),
                 message_tone: Tone::Muted,
                 vrchat: VRChatLink::default(),
+                autostart: AutostartState::Busy,
                 update: UpdateState::NotChecked,
             },
             cmd_tx,
             event_tx,
             tray,
             settings,
-            data_dir,
+            autostart,
+            launch,
             auto_block_flag,
             log,
             rt,
@@ -379,8 +402,17 @@ impl AppView {
                 }
             }
             // 進行中のブロック操作とは無関係のため、状態は変えない
-            AppEvent::AutostartFailed(msg) => {
-                self.set_message(format!("自動起動設定エラー: {msg}"), Tone::Error);
+            AppEvent::AutostartUpdated {
+                registration,
+                message,
+            } => {
+                self.state.autostart = match registration {
+                    Registration::Task => AutostartState::On,
+                    Registration::None | Registration::LegacyRunKey => AutostartState::Off,
+                };
+                if let Some((message, tone)) = message {
+                    self.set_message(message, tone);
+                }
             }
             AppEvent::UpdateChecked { latest, trigger } => self.apply_update_check(latest, trigger),
         }
@@ -456,27 +488,32 @@ impl AppView {
     }
 
     fn save_settings(&mut self) {
-        if let Err(e) = self.settings.save(&self.data_dir) {
+        if let Err(e) = self.settings.save(&self.launch.data_dir) {
             self.log.log(&format!("設定保存エラー: {e}"));
             self.set_message(format!("設定を保存できませんでした: {e}"), Tone::Error);
         }
     }
 
     fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let enabled = !self.settings.autostart_with_windows;
-        self.settings.autostart_with_windows = enabled;
-        self.save_settings();
-        let log = Arc::clone(&self.log);
-        let event_tx = self.event_tx.clone();
-        self.rt.spawn_blocking(move || {
-            log.log(&format!(
-                "自動起動設定変更: {}",
-                if enabled { "有効化" } else { "無効化" }
-            ));
-            if let Err(e) = autostart::set_enabled(enabled) {
-                log.log(&format!("自動起動設定エラー: {e}"));
-                event_tx.send(AppEvent::AutostartFailed(e)).ok();
-            }
+        let Some(enable) = self.state.autostart.toggle() else {
+            return;
+        };
+        self.state.autostart = AutostartState::Busy;
+        let (autostart, launch) = (Arc::clone(&self.autostart), Arc::clone(&self.launch));
+        let (log, event_tx) = (Arc::clone(&self.log), self.event_tx.clone());
+        self.rt.spawn(async move {
+            let (result, done) = if enable {
+                (
+                    autostart.enable(&launch).await,
+                    "自動起動を有効にしました。",
+                )
+            } else {
+                (autostart.disable().await, "自動起動を無効にしました。")
+            };
+            let result = result.map(|()| Some(done));
+            event_tx
+                .send(autostart_updated(&autostart, &log, result).await)
+                .ok();
         });
         cx.notify();
     }
@@ -627,10 +664,23 @@ impl Render for AppView {
                         checkbox(
                             "autostart",
                             "OS起動時に自動起動",
-                            self.settings.autostart_with_windows,
+                            self.state.autostart == AutostartState::On,
                             line.into(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_autostart(cx))),
+                    )
+                    .child(
+                        div()
+                            .pl_6()
+                            .text_size(px(11.0))
+                            .text_color(Tone::Muted.color(dark))
+                            .child(match self.state.autostart {
+                                AutostartState::Busy => "確認中...",
+                                AutostartState::On => "オフにすると、登録とコピーした exe を削除します",
+                                AutostartState::Off => {
+                                    "タスクスケジューラに登録し、Program Files に exe をコピーします"
+                                }
+                            }),
                     )
                     .child(
                         checkbox(
@@ -793,6 +843,26 @@ fn restore_from_tray(window: &Window) {
 }
 
 // ─── ワーカー関数 ──────────────────────────────────────────
+
+/// 操作の成否によらず、画面には実際の登録を表示する。
+async fn autostart_updated(
+    autostart: &Autostart,
+    log: &LogManager,
+    result: Result<Option<&'static str>, AutostartError>,
+) -> AppEvent {
+    let current = autostart.registration().await;
+    let message = match (&result, &current) {
+        (Ok(done), Ok(_)) => done.map(|done| (done.to_owned(), Tone::Muted)),
+        (Err(e), _) | (Ok(_), Err(e)) => Some((format!("自動起動設定エラー: {e}"), Tone::Error)),
+    };
+    if let Some((message, _)) = &message {
+        log.log(message);
+    }
+    AppEvent::AutostartUpdated {
+        registration: current.unwrap_or(Registration::None),
+        message,
+    }
+}
 
 async fn check_update(log: &LogManager, trigger: Trigger) -> AppEvent {
     let latest = match update_check::fetch_latest().await {

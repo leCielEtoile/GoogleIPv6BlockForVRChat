@@ -5,14 +5,18 @@ mod autostart;
 mod connection_test;
 mod firewall;
 mod google_ip;
+mod launch;
 mod log_manager;
 mod process_monitor;
 mod settings;
 mod state;
+mod system;
 mod tray;
 mod update_check;
 
-use std::{path::PathBuf, rc::Rc};
+use autostart::Autostart;
+use launch::{Launch, LaunchError};
+use std::rc::Rc;
 use windows::{
     core::w,
     Win32::{
@@ -22,7 +26,8 @@ use windows::{
         UI::{
             Shell::ShellExecuteW,
             WindowsAndMessaging::{
-                MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
+                MessageBoxW, IDYES, MB_ICONERROR, MB_ICONINFORMATION, MB_ICONWARNING, MB_OK,
+                MB_YESNO, SW_SHOWNORMAL,
             },
         },
     },
@@ -43,9 +48,31 @@ fn main() {
         return;
     }
 
-    let Some(data_dir) = data_dir() else {
-        show_error("exe のあるフォルダーを確認できませんでした。");
-        return;
+    let autostart = match Autostart::new() {
+        Ok(autostart) => autostart,
+        Err(e) => {
+            show_error(&format!(
+                "Program Files の場所を確認できませんでした。\n{e}"
+            ));
+            return;
+        }
+    };
+    let launch = match Launch::resolve(
+        std::env::current_exe().unwrap_or_default(),
+        autostart.installed_exe(),
+        std::env::args_os(),
+    ) {
+        Ok(launch) => launch,
+        Err(LaunchError::UnknownLocation) => {
+            show_error("exe のあるフォルダーを確認できませんでした。");
+            return;
+        }
+        Err(LaunchError::InstalledCopyWithoutDataDir) => {
+            show_error(
+                "これは自動起動用のコピーです。\n元のフォルダーにある exe を起動してください。",
+            );
+            return;
+        }
     };
 
     // tokio ランタイムを手動作成（メインスレッドは gpui に渡すため）
@@ -53,6 +80,16 @@ fn main() {
         .enable_all()
         .build()
         .expect("tokio ランタイムの作成に失敗しました");
+
+    // 元のフォルダーが消えていれば、勝手に作り直さず、自動起動をやめるかを尋ねる
+    if launch.is_installed_copy && !launch.data_dir.is_dir() {
+        if confirm_disabling_autostart(&launch) {
+            if let Err(e) = rt.block_on(autostart.disable()) {
+                show_error(&format!("自動起動を解除できませんでした。\n{e}"));
+            }
+        }
+        return;
+    }
 
     let rt_handle = rt.handle().clone();
 
@@ -67,7 +104,7 @@ fn main() {
     gpui::Application::with_platform(platform)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
-            let opened = app::open_window(cx, rt_handle, data_dir);
+            let opened = app::open_window(cx, rt_handle, autostart, launch);
             cx.spawn(async move |cx| {
                 if let Err(e) = opened.await {
                     show_error(&format!("ウィンドウの作成に失敗しました。\n{e:#}"));
@@ -78,12 +115,6 @@ fn main() {
         });
 
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
-}
-
-/// 設定とログを置くフォルダー。持ち運べるよう、起動方法によらず exe と同じ場所にする。
-fn data_dir() -> Option<PathBuf> {
-    let exe = std::env::current_exe().ok()?;
-    Some(exe.parent()?.to_path_buf())
 }
 
 fn create_app_mutex() -> Option<windows::Win32::Foundation::HANDLE> {
@@ -153,6 +184,24 @@ fn show_already_running() {
             MB_OK | MB_ICONINFORMATION,
         );
     }
+}
+
+fn confirm_disabling_autostart(launch: &Launch) -> bool {
+    let message = format!(
+        "元のフォルダーが見つかりません。\n{}\n\n\
+         移動した場合は「いいえ」を選び、移動先の exe を起動してください。\n\
+         自動起動を解除しますか?",
+        launch.data_dir.display()
+    );
+    let answer = unsafe {
+        MessageBoxW(
+            None,
+            &windows::core::HSTRING::from(message),
+            w!("Google IPv6 Block Tool"),
+            MB_YESNO | MB_ICONWARNING,
+        )
+    };
+    answer == IDYES
 }
 
 fn show_error(message: &str) {

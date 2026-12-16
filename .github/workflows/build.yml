@@ -59,7 +59,7 @@ jobs:
       - name: Lint
         run: cargo clippy --locked --all-targets -- -D warnings
 
-      # 使い捨ての環境なので、ファイアウォールを実際に変更するテストも含める
+      # 使い捨ての環境なので、ファイアウォールや自動起動を実際に変更するテストも含める
       - name: Test
         run: cargo test --locked -- --include-ignored
 
@@ -70,7 +70,7 @@ jobs:
         run: cargo build --release --locked
 
       - name: Smoke test
-        run: ./.github/scripts/smoke-test.ps1 target/release/GoogleIPv6BlockForVRChat.exe
+        run: ./.github/scripts/smoke-test.ps1 target/release/GoogleIPv6BlockForVRChat.exe -IncludeAutostart
         shell: pwsh
 
       - name: Rename exe with version

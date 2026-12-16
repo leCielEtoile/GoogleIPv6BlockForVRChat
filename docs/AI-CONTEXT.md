@@ -26,6 +26,9 @@ src/
   main.rs           — entry point: mutex, UAC elevation, tokio + gpui bootstrap
   app.rs            — GUI (`AppView: gpui::Render`), command/event channels, background worker dispatch, tray hide/restore
   state.rs          — blocking state machine (`Status`, `Blocking`, `Operation`); no gpui/OS dependency, unit-tested
+  launch.rs         — portable exe vs. autostart copy; decides the data folder
+  autostart.rs      — logon task in Task Scheduler, exe copy under Program Files
+  system.rs         — known folders, PowerShell runner and quoting
   firewall.rs       — Windows Firewall rule CRUD via PowerShell
   google_ip.rs      — fetch & validate IPv6 CIDRs from goog.json
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
@@ -60,7 +63,7 @@ GUI thread (gpui)            Background tokio task
 
 ## Firewall Management
 
-Implemented in [src/firewall.rs](../src/firewall.rs). Uses `powershell.exe -ExecutionPolicy Bypass -NoProfile -Command` with `CREATE_NO_WINDOW` flag.
+Implemented in [src/firewall.rs](../src/firewall.rs). Uses `system::run_powershell`, which runs the system `powershell.exe -ExecutionPolicy Bypass -NoProfile -Command` with `CREATE_NO_WINDOW` flag. Start system programs by full path only: an elevated process must not search the exe folder or `PATH`.
 
 - **Rule name**: `"Google IPv6 Block For VRChat"` (constant `RULE_NAME`)
 - **Enable**: deletes existing rule first (1 s sleep), then `New-NetFirewallRule` with all validated IPv6 CIDRs as `RemoteAddress`, `Direction Outbound`, `Action Block`
@@ -93,7 +96,11 @@ DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream:
 
 ## Portability
 
-- The app is portable: settings and logs go next to the exe, and nothing else on the machine is written except the firewall rule.
+- The app is portable: settings and logs go next to the exe, and nothing else on the machine is written except the firewall rule. Anything that writes elsewhere must be opt-in, shown in the window, and undone when turned off.
+- Autostart is the only opt-in of this kind. `requireAdministrator` apps cannot start from the `Run` key, so it registers an elevated logon task. The task skips UAC, so it must not point at a user-writable exe; the exe is copied to `%ProgramFiles%\GoogleIPv6BlockForVRChat`.
+- The copy receives the original folder as `--data-dir` and keeps using its settings and logs. If that folder is gone, the copy offers to remove the registration instead of recreating it.
+- The task itself is the source of truth; `settings.json` does not store the autostart state. Starting a portable exe refreshes an existing task (new version or moved folder) and migrates the `Run` value of v2.0.0.
+- A running copy cannot be deleted, so turning autostart off from it renames the file and deletes it at the next Windows restart.
 
 ## Logging
 
