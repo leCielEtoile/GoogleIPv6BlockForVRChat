@@ -15,6 +15,7 @@
 
 - Rust 安定版(1.100.1 で確認済み)。gpui 0.3.0 は 1.94.1 ではコンパイルできない。
 - `cargo install --locked cargo-audit cargo-outdated`
+- `gh extension install github/gh-actions-lock`(GitHub Actions のロック用)
 - WSL 上のファイルを `cargo.exe` でビルドする場合、debug ビルドには `CARGO_INCREMENTAL=0` が必要。
 
 ## 更新手順
@@ -28,3 +29,13 @@ Dependabot(`.github/dependabot.yml`)が cargo と github-actions の更新 PR �
 5. 動作確認: 起動、トレイ常駐、自動起動、VRChat 連動、ブロック・解除、接続テスト
 
 gpui は 1.0 未満で破壊的変更があり得るため、`gpui` と `gpui_platform_windows` を同じ版に `=` で固定し、同時に更新する。
+
+## GitHub Actions のロック
+
+ワークフローが使う Action は `.github/workflows/actions.lock` でコミット単位に固定している。このファイルは手で編集しない。
+
+- Dependabot は Action の更新 PR でロックファイルも更新する。
+- `uses:` を変更したとき、またはワークフローを追加したときは `gh actions-lock` を実行し、差分をコミットする。
+- `dtolnay/rust-toolchain@stable` はブランチ指定のため、Action 側の更新は `gh actions-lock --relock` で取り込む。固定されるのは Action のコードだけで、Rust は常に最新の安定版が入る。
+- 検証は `gh actions-lock --verify` で行う。
+- `release.yml` はタグの push でのみ動くため、PR の CI では検証されない。
