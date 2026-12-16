@@ -89,13 +89,14 @@ jobs:
           if-no-files-found: error
           retention-days: 30
 
-  # exe に含まれる部品の一覧(SBOM)と、ライセンス本文を作る
+  # 依存のライセンスと入手元を検査し、exe に含まれる部品の一覧(SBOM)とライセンス本文を作る
   dependencies:
     runs-on: ubuntu-latest
     env:
       TAG: ${{ inputs.tag || 'v0.0.0' }}
       CARGO_ABOUT_VERSION: 0.9.3
       CARGO_CYCLONEDX_VERSION: 0.5.10
+      CARGO_DENY_VERSION: 0.22.3
 
     steps:
       - name: Checkout
@@ -112,13 +113,17 @@ jobs:
         uses: actions/cache@v6.1.0
         with:
           path: ~/.cargo/tools
-          key: tools-about-${{ env.CARGO_ABOUT_VERSION }}-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}
+          key: tools-about-${{ env.CARGO_ABOUT_VERSION }}-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}-deny-${{ env.CARGO_DENY_VERSION }}
 
       - name: Install tools
         run: |
           echo "$HOME/.cargo/tools/bin" >> "$GITHUB_PATH"
           cargo install --locked --root ~/.cargo/tools cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
           cargo install --locked --root ~/.cargo/tools cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+          cargo install --locked --root ~/.cargo/tools cargo-deny --version "$CARGO_DENY_VERSION"
+
+      - name: Check licenses and sources
+        run: cargo deny --locked check licenses bans sources
 
       - name: Generate license texts
         run: |
