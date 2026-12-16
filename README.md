@@ -8,6 +8,9 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 - **シンプルなワンクリック操作**
 - **IPv6ブロック状況の確認機能**
 - **起動時管理者権限要求**（操作時UAC不要）
+- **ポータブル**（インストール不要。設定とログはexeと同じフォルダーに保存）
+- **VRChatとの連動**（VRChatの起動中だけ自動でブロック）
+- **Windowsへのログオン時に自動起動**（任意）
 - **自動ログ記録**（最大5ファイル保持）
 - **システムトレイ対応**
 - **新しい版の通知**（起動時と24時間ごとに確認）
@@ -20,18 +23,30 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 
 [Releases](https://github.com/leCielEtoile/GoogleIPv6BlockForVRChat/releases)から最新版をダウンロードしてください。
 
-### リリースについて
+| ファイル | 内容 |
+|---|---|
+| `GoogleIPv6BlockForVRChat-vX.Y.Z.exe` | 本体（追加ランタイム不要） |
+| `THIRD-PARTY-LICENSES.txt` | 含まれる第三者ソフトウェアのライセンス |
+| `GoogleIPv6BlockForVRChat-vX.Y.Z.cdx.json` | 含まれる部品の一覧（SBOM、CycloneDX形式） |
 
-- **リリース版**: `GoogleIPv6BlockForVRChat.exe`（追加ランタイム不要）
+`THIRD-PARTY-LICENSES.txt`とSBOMは、v2.0.0以前には付属していません。
+
+### 「WindowsによってPCが保護されました」と表示される場合
+
+exeに署名をしていないため、初回の起動時にSmartScreenの警告が出ることがあります。「詳細情報」→「実行」で起動できます。
+
+v2.0.0より後の版は、exeがこのリポジトリでビルドされたものかを[GitHub CLI](https://cli.github.com/)で確認できます。
+
+```
+gh attestation verify GoogleIPv6BlockForVRChat-vX.Y.Z.exe --repo leCielEtoile/GoogleIPv6BlockForVRChat
+```
 
 ## 使用方法
 
 ### 基本操作
 
 1. **アプリケーション起動**
-   ```
-   GoogleIPv6BlockForVRChat.exe を実行
-   ```
+   - 設定とログが同じ場所に作られるため、専用のフォルダーにexeを置いて実行
 
 2. **管理者権限の承認**
    - UAC昇格ダイアログで「はい」をクリック
@@ -45,15 +60,52 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
    - 「無効化」: ブロックを解除
    - 「IPv6ブロック確認」: 現在のブロック状況をテスト
 
+**ブロックは、アプリを終了しても続きます。** 解除するには「無効化」を押してください。
+
+### 設定
+
+- **OS起動時に自動起動**: ログオンの約10秒後に起動します。管理者権限で起動するため、タスクスケジューラに登録し、exeを`Program Files`にコピーします。オフにすると、どちらも削除します。
+- **VRChat起動時に自動ブロック**: VRChatの起動でブロックを有効化し、終了で無効化します。
+
+### 書き込む場所
+
+| 場面 | 場所 |
+|---|---|
+| 通常の使用 | exeと同じフォルダーの`settings.json`と`Logs` |
+| ブロックの有効化 | Windowsファイアウォールの送信規則`Google IPv6 Block For VRChat` |
+| 自動起動をオンにしたときだけ | タスクスケジューラの`GoogleIPv6BlockForVRChat`と、`C:\Program Files\GoogleIPv6BlockForVRChat` |
+
+フォルダーを移動しても、設定はそのまま使えます。自動起動がオンの場合は、移動先のexeを一度起動してください。登録が更新されます。
+
 ### 更新
 
-新しい版が公開されると、画面の下部とWindowsの通知でお知らせします。「ダウンロードページを開く」から最新版を入手し、exeを置き換えてください。自動でのダウンロードや置き換えは行いません。
+新しい版が公開されると、画面の下部とWindowsの通知でお知らせします。自動でのダウンロードや置き換えは行いません。次の手順で更新してください。
+
+1. 「ダウンロードページを開く」から最新版を入手する
+2. トレイアイコンの「終了」でアプリを終了する
+3. exeを置き換えて起動する（自動起動用のコピーも更新されます）
 
 確認のため、GitHubのAPIに接続します。「更新を確認」を押すと、その場で確認できます。
 
+### アンインストール
+
+1. 「OS起動時に自動起動」をオフにする
+2. 「無効化」を押してブロックを解除する
+3. アプリを終了し、exeのあるフォルダーを削除する
+
+自動起動で起動したアプリからオフにした場合、`Program Files`のコピーはWindowsの再起動時に削除されます。
+
+先にフォルダーを削除した場合は、管理者のPowerShellで次を実行すると、残ったものを削除できます。
+
+```powershell
+Remove-NetFirewallRule -DisplayName 'Google IPv6 Block For VRChat'
+Unregister-ScheduledTask -TaskName 'GoogleIPv6BlockForVRChat' -Confirm:$false
+Remove-Item "$env:ProgramFiles\GoogleIPv6BlockForVRChat" -Recurse
+```
+
 ### トラブルシューティング
 
-- **初期化エラー**: インターネット接続を確認
+- **初期化エラー**: インターネット接続を確認（自動で再試行します。「再試行」ですぐに試せます）
 - **操作失敗**: ログファイル（`Logs`フォルダ内）を確認
 - **ブロック確認失敗**: ファイアウォールサービスの状態を確認
 
@@ -64,7 +116,7 @@ VRChatなどのアプリケーションでの通信挙動を安定化させる�
 - **Rust + gpui**（GUI）
 - **tokio**（非同期ランタイム）
 - **reqwest**（Google IP範囲の取得、更新の確認）
-- **Windows PowerShell**（ファイアウォールルール操作）
+- **Windows PowerShell**（ファイアウォール規則と自動起動の操作）
 
 ### セキュリティ
 
@@ -93,6 +145,11 @@ GoogleIPv6BlockForVRChat/
 ├── src/
 │   ├── main.rs             # エントリーポイント、多重起動防止、UAC昇格
 │   ├── app.rs              # GUIロジック、コマンド/イベントチャネル
+│   ├── launch.rs           # 設定とログのフォルダーの決定
+│   ├── autostart.rs        # 自動起動（タスクスケジューラ）
+│   ├── settings.rs         # 設定の保存
+│   ├── process_monitor.rs  # VRChatの検出
+│   ├── system.rs           # PowerShellの実行など
 │   ├── firewall.rs         # ファイアウォールルール操作（PowerShell経由）
 │   ├── google_ip.rs        # Google IP範囲取得・CIDR検証
 │   ├── connection_test.rs  # IPv6ブロック確認（実接続テスト）
@@ -112,20 +169,13 @@ GoogleIPv6BlockForVRChat/
 
 ## 貢献
 
-### バグレポート
-
-Issues にて以下の情報と共にお知らせください：
-
-- **OS バージョン**
-- **エラーメッセージ**
-- **ログファイル内容**（`Logs`フォルダ内）
-- **再現手順**
+不具合や要望は[Issues](https://github.com/leCielEtoile/GoogleIPv6BlockForVRChat/issues/new/choose)からお知らせください。
 
 脆弱性は Issue に書かず、[セキュリティポリシー](SECURITY.md)に従って報告してください。
 
 ## ライセンス
 
-BSD 3-Clause License
+[BSD 3-Clause License](LICENSE)
 
 ## 免責事項
 

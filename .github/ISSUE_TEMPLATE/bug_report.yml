@@ -1,0 +1,47 @@
+name: 不具合の報告
+description: 動作がおかしい、エラーが出るなど
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        脆弱性はここに書かず、[非公開の報告フォーム](https://github.com/leCielEtoile/GoogleIPv6BlockForVRChat/security/advisories/new)から報告してください。
+  - type: input
+    id: version
+    attributes:
+      label: アプリのバージョン
+      description: 画面の下部に表示されます。
+      placeholder: v2.1.0
+    validations:
+      required: true
+  - type: input
+    id: windows
+    attributes:
+      label: Windows のバージョン
+      description: Windows キー + R で winver を実行すると確認できます。
+      placeholder: Windows 11 25H2
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: 起きたこと
+      description: 期待していた動作との違いと、表示されたエラーを書いてください。
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: 再現手順
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: ログ
+      description: exe と同じフォルダーの Logs にある、最新のファイルの内容を貼ってください。フォルダーの場所などに個人情報が含まれていないか確認してください。
+      render: text
