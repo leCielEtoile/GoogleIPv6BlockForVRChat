@@ -79,4 +79,4 @@ gpui は 1.0 未満で破壊的変更があり得るため、`gpui` と `gpui_pl
 - Dependabot は Action の更新 PR でロックファイルも更新する。
 - `uses:` を変更したとき、またはワークフローを追加したときは `gh actions-lock` を実行し、差分をコミットする。
 - 検証は `gh actions-lock --verify` で行う。
-- `release.yml` は公開時にしか動かないため、PR の CI では検証されない。
+- `release.yml` の公開ジョブは PR の CI では動かない。変更したら[公開処理の構成](RELEASING.md#公開処理の構成)の手順で試す。
