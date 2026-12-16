@@ -1,22 +1,20 @@
-use crate::{google_ip::Ipv6Cidr, state::Blocking};
-use std::process::Stdio;
+use crate::{
+    google_ip::Ipv6Cidr,
+    state::Blocking,
+    system::{run_powershell, PowerShellError},
+};
 use thiserror::Error;
-use tokio::process::Command;
 
 pub const RULE_NAME: &str = "Google IPv6 Block For VRChat";
 
 #[derive(Debug, Error)]
 pub enum FirewallError {
-    #[error("PowerShell実行エラー: 終了コード {code}\nstderr: {stderr}")]
-    ProcessFailed { code: i32, stderr: String },
-    #[error("PowerShellタイムアウト（30秒）")]
-    Timeout,
+    #[error(transparent)]
+    PowerShell(#[from] PowerShellError),
     #[error("有効なIPv6範囲がありません")]
     NoValidRanges,
     #[error("PowerShellの出力が想定と異なります: {0}")]
     UnexpectedOutput(String),
-    #[error("IOエラー: {0}")]
-    Io(#[from] std::io::Error),
 }
 
 pub async fn current_blocking() -> Result<Blocking, FirewallError> {
@@ -74,44 +72,6 @@ pub async fn disable_blocking() -> Result<(), FirewallError> {
     );
     run_powershell(&script).await?;
     Ok(())
-}
-
-async fn run_powershell(script: &str) -> Result<String, FirewallError> {
-    let child = Command::new("powershell.exe")
-        .args([
-            "-ExecutionPolicy",
-            "Bypass",
-            "-NoProfile",
-            "-Command",
-            script,
-        ])
-        .creation_flags(0x08000000) // CREATE_NO_WINDOW
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped())
-        .spawn()?;
-
-    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
-        .await
-        .map_err(|_| FirewallError::Timeout)??;
-
-    let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
-    let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
-
-    if !output.status.success() {
-        // Write-Error は PowerShell 内部ストリームへ書くため stderr は空になりやすい。
-        // stdout に CATCH: プレフィックスで出力したエラーメッセージをフォールバックとして使用する。
-        let detail = if stderr.is_empty() {
-            stdout.trim().to_owned()
-        } else {
-            stderr
-        };
-        return Err(FirewallError::ProcessFailed {
-            code: output.status.code().unwrap_or(-1),
-            stderr: detail,
-        });
-    }
-
-    Ok(stdout)
 }
 
 #[cfg(test)]

@@ -112,6 +112,25 @@ impl Status {
     }
 }
 
+/// 自動起動の登録の状態。確認や変更が終わるまでは、次の変更を始められない。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartState {
+    Busy,
+    On,
+    Off,
+}
+
+impl AutostartState {
+    /// 切り替えで目指す状態(有効にするなら `true`)。
+    pub fn toggle(self) -> Option<bool> {
+        match self {
+            Self::Busy => None,
+            Self::On => Some(false),
+            Self::Off => Some(true),
+        }
+    }
+}
+
 /// 初期化に失敗した後、自動で再試行するまでの時間。通信が長く途絶えても負荷をかけないよう延ばす。
 pub fn retry_delay(failures: u32) -> Duration {
     const MAX: Duration = Duration::from_mins(10);

@@ -136,7 +136,7 @@ fn parse_latest(json: &str) -> Result<Version, UpdateError> {
 
 /// 既定のブラウザーで開く。管理者権限を引き継がないよう、エクスプローラーに任せる。
 pub fn open_download_page() -> std::io::Result<()> {
-    Command::new("explorer.exe")
+    Command::new(crate::system::explorer()?)
         .arg(DOWNLOAD_PAGE_URL)
         .spawn()
         .map(drop)
