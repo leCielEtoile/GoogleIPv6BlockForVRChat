@@ -1,0 +1,41 @@
+name: Dependabot auto-merge
+
+# 書き込み権限を使うため pull_request_target で動かす。PR のコードは取得も実行もしないこと
+on: pull_request_target
+
+permissions:
+  contents: write
+  pull-requests: write
+
+jobs:
+  auto-merge:
+    if: github.event.pull_request.user.login == 'dependabot[bot]'
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Fetch metadata
+        id: metadata
+        uses: dependabot/fetch-metadata@v3.1.0
+
+      # 実際のマージは、必須の CI が成功した後に GitHub が行う
+      - name: Enable auto-merge
+        env:
+          GH_TOKEN: ${{ github.token }}
+          PR_URL: ${{ github.event.pull_request.html_url }}
+          ECOSYSTEM: ${{ steps.metadata.outputs.package-ecosystem }}
+          UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}
+          DEPENDENCIES: ${{ steps.metadata.outputs.dependency-names }}
+        run: |
+          echo "$ECOSYSTEM / $UPDATE_TYPE / $DEPENDENCIES"
+          case "$ECOSYSTEM" in
+            cargo | rust-toolchain | rust_toolchain) ;;
+            *) echo "手動: 対象外の種類"; exit 0 ;;
+          esac
+          case "$UPDATE_TYPE" in
+            version-update:semver-patch | version-update:semver-minor) ;;
+            *) echo "手動: パッチとマイナー以外"; exit 0 ;;
+          esac
+          case "$DEPENDENCIES" in
+            *gpui*) echo "手動: gpui は画面の目視確認が必要"; exit 0 ;;
+          esac
+          gh pr merge --auto --merge "$PR_URL"

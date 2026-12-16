@@ -1,3 +1,4 @@
+# 更新方針は docs/DEPENDENCIES.md を参照
 version: 2
 updates:
   - package-ecosystem: "cargo"
@@ -8,10 +9,21 @@ updates:
       gpui:
         patterns:
           - "gpui*"
-      cargo-minor-patch:
+      cargo-patch:
+        update-types:
+          - "patch"
+      # 1.0 以上の依存だけを列挙する。0.x のマイナーは互換性のない変更を含むため、依存ごとの PR にする
+      cargo-minor:
+        patterns:
+          - "serde*"
+          - "thiserror"
+          - "tokio"
         update-types:
           - "minor"
-          - "patch"
+  - package-ecosystem: "rust-toolchain"
+    directory: "/"
+    schedule:
+      interval: "weekly"
   - package-ecosystem: "github-actions"
     directory: "/"
     schedule:
