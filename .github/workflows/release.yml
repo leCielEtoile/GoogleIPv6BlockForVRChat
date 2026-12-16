@@ -16,10 +16,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@v7.0.1
 
-      - name: Install Rust (stable)
-        uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: x86_64-pc-windows-msvc
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
 
       - name: Cache cargo
         uses: actions/cache@v6.1.0
@@ -29,11 +27,15 @@ jobs:
             ~/.cargo/registry/cache/
             ~/.cargo/git/db/
             target/
-          key: ${{ runner.os }}-cargo-${{ hashFiles('**/Cargo.lock') }}
+          key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
       - name: Build release
         run: cargo build --release --locked
+
+      - name: Smoke test
+        run: ./.github/scripts/smoke-test.ps1 target/release/GoogleIPv6BlockForVRChat.exe
+        shell: pwsh
 
       - name: Rename exe with version
         run: Copy-Item target/release/GoogleIPv6BlockForVRChat.exe GoogleIPv6BlockForVRChat-${{ github.ref_name }}.exe
