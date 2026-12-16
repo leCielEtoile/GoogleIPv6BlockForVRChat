@@ -71,8 +71,12 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: ${{ inputs.notes }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
-          gh release create "$TAG" dist/* --draft --target "$SHA" --title "$TAG" --notes "$NOTES" --generate-notes
+          # 手動で付けたタグは既にある。ないときは、公開した時点で GitHub が SHA に作る。
+          # ビルド中に main のワークフローが変わると、SHA への作成は権限エラーになる。その場合は再実行する
+          if [ "$REF_TYPE" = tag ]; then ref=(--verify-tag); else ref=(--target "$SHA"); fi
+          gh release create "$TAG" dist/* --draft "${ref[@]}" --title "$TAG" --notes "$NOTES" --generate-notes
           gh release view "$TAG" --json isDraft,assets --jq '.isDraft, .assets[].name'
           if [ "$DRY_RUN" = true ]; then
             gh release delete "$TAG" --yes
