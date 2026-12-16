@@ -280,7 +280,8 @@ mod tests {
         let (autostart, launch, root) = fixture("migrate");
         let name = powershell_literal(&autostart.name);
         run_powershell(&format!(
-            "Set-ItemProperty -Path '{RUN_KEY}' -Name {name} -Value 'x'"
+            "if (-not (Test-Path '{RUN_KEY}')) {{ New-Item '{RUN_KEY}' | Out-Null }}
+             Set-ItemProperty -Path '{RUN_KEY}' -Name {name} -Value 'x'"
         ))
         .await
         .unwrap();
