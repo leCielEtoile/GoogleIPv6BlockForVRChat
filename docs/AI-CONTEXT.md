@@ -103,6 +103,12 @@ cargo build --release                # optimized (lto + strip + panic=abort)
 
 Release profile: `opt-level=3`, `lto=true`, `strip=true`, `panic=abort`.
 
+## Policies
+
+- Versioning and releases: [RELEASING.md](RELEASING.md)
+- Dependency updates and GitHub Actions lock file: [DEPENDENCIES.md](DEPENDENCIES.md)
+- Supported versions and vulnerability reports: [SECURITY.md](../SECURITY.md)
+
 ## Known Notes
 
 - No `chrono` crate: date/time formatting is implemented manually in `log_manager.rs`.

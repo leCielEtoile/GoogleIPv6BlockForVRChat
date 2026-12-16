@@ -96,6 +96,11 @@ GoogleIPv6BlockForVRChat/
 └── Cargo.toml
 ```
 
+### 文書
+
+- [バージョンとリリース](docs/RELEASING.md)
+- [依存関係の管理](docs/DEPENDENCIES.md)
+
 ## 貢献
 
 ### バグレポート
@@ -106,6 +111,8 @@ Issues にて以下の情報と共にお知らせください：
 - **エラーメッセージ**
 - **ログファイル内容**（`Logs`フォルダ内）
 - **再現手順**
+
+脆弱性は Issue に書かず、[セキュリティポリシー](SECURITY.md)に従って報告してください。
 
 ## ライセンス
 
