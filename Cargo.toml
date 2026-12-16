@@ -3,6 +3,8 @@ name = "google-ipv6-block-vrchat"
 # 公開する版の番号は Git のタグで決める(docs/RELEASING.md)
 version = "0.0.0"
 edition = "2021"
+license = "BSD-3-Clause"
+publish = false
 build = "build.rs"
 
 [[bin]]

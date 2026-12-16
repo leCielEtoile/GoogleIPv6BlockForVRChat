@@ -1,0 +1,16 @@
+GoogleIPv6BlockForVRChat に含まれる第三者ソフトウェアのライセンス
+Third-party software licenses
+
+このほか、Rust の標準ライブラリ(MIT OR Apache-2.0、https://github.com/rust-lang/rust)を含みます。
+
+{{#each licenses}}
+================================================================================
+{{{name}}} ({{{id}}})
+
+{{#each used_by}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+{{/each}}
+--------------------------------------------------------------------------------
+{{{text}}}
+
+{{/each}}

@@ -88,3 +88,56 @@ jobs:
           path: GoogleIPv6BlockForVRChat-${{ env.TAG }}.exe
           if-no-files-found: error
           retention-days: 30
+
+  # exe に含まれる部品の一覧(SBOM)と、ライセンス本文を作る
+  dependencies:
+    runs-on: ubuntu-latest
+    env:
+      TAG: ${{ inputs.tag || 'v0.0.0' }}
+      CARGO_ABOUT_VERSION: 0.9.3
+      CARGO_CYCLONEDX_VERSION: 0.5.10
+
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ inputs.sha }}
+          persist-credentials: false
+
+      - name: Install Rust (rust-toolchain.toml)
+        run: rustup toolchain install
+
+      - name: Cache tools
+        if: '!inputs.tag'
+        uses: actions/cache@v6.1.0
+        with:
+          path: ~/.cargo/tools
+          key: tools-about-${{ env.CARGO_ABOUT_VERSION }}-cyclonedx-${{ env.CARGO_CYCLONEDX_VERSION }}
+
+      - name: Install tools
+        run: |
+          echo "$HOME/.cargo/tools/bin" >> "$GITHUB_PATH"
+          cargo install --locked --root ~/.cargo/tools cargo-about --version "$CARGO_ABOUT_VERSION" --features cli
+          cargo install --locked --root ~/.cargo/tools cargo-cyclonedx --version "$CARGO_CYCLONEDX_VERSION"
+
+      - name: Generate license texts
+        run: |
+          mkdir dist
+          cargo about generate --locked --fail -o dist/THIRD-PARTY-LICENSES.txt about.hbs
+
+      - name: Generate SBOM
+        run: |
+          cargo cyclonedx --format json --spec-version 1.5 --target x86_64-pc-windows-msvc --no-build-deps --override-filename sbom
+          jq --arg tag "$TAG" --arg repo "$GITHUB_REPOSITORY" '
+            .metadata.component.version = ($tag | ltrimstr("v"))
+            | .metadata.component.purl = "pkg:github/\($repo)@\($tag)"
+          ' sbom.json > "dist/GoogleIPv6BlockForVRChat-$TAG.cdx.json"
+          jq -e '.components | length > 100' "dist/GoogleIPv6BlockForVRChat-$TAG.cdx.json"
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: third-party
+          path: dist/
+          if-no-files-found: error
+          retention-days: 30
