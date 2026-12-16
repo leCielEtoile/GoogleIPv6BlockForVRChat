@@ -31,7 +31,7 @@ src/
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
   log_manager.rs    — UTC-stamped log files in ./Logs/, rotate keeping newest 4
   tray.rs           — system tray icon (programmatic shield shape), Show/Quit menu
-build.rs            — embeds manifest.xml and sets PE metadata via winres
+build.rs            — embeds manifest.xml and sets PE metadata via winres; version comes from `APP_VERSION` (set from the tag by release.yml), `0.0.0` otherwise
 manifest.xml        — UAC requireAdministrator
 ```
 

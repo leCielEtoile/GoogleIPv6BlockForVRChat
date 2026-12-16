@@ -4,17 +4,41 @@ on:
   push:
     tags:
       - 'v*'
+  # auto-release.yml から呼び出す。GITHUB_TOKEN で作ったタグは push イベントを起こさないため
+  workflow_call:
+    inputs:
+      tag:
+        required: true
+        type: string
+      sha:
+        required: true
+        type: string
+      notes:
+        required: true
+        type: string
 
 permissions:
   contents: write
+
+env:
+  TAG: ${{ inputs.tag || github.ref_name }}
+  SHA: ${{ inputs.sha || github.sha }}
 
 jobs:
   release:
     runs-on: windows-latest
 
     steps:
+      - name: Set version from tag
+        run: |
+          if ($env:TAG -notmatch '^v(\d+\.\d+\.\d+)$') { throw "タグは vX.Y.Z の形式にしてください: $env:TAG" }
+          "APP_VERSION=$($Matches[1])" >> $env:GITHUB_ENV
+        shell: pwsh
+
       - name: Checkout
         uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.SHA }}
 
       - name: Install Rust (rust-toolchain.toml)
         run: rustup toolchain install
@@ -30,6 +54,10 @@ jobs:
           key: ${{ runner.os }}-cargo-${{ hashFiles('rust-toolchain.toml', 'Cargo.lock') }}
           restore-keys: ${{ runner.os }}-cargo-
 
+      # 自動マージされた main は CI が動いていないため、公開前に改めて検証する
+      - name: Test
+        run: cargo test --locked -- --include-ignored
+
       - name: Build release
         run: cargo build --release --locked
 
@@ -38,11 +66,19 @@ jobs:
         shell: pwsh
 
       - name: Rename exe with version
-        run: Copy-Item target/release/GoogleIPv6BlockForVRChat.exe GoogleIPv6BlockForVRChat-${{ github.ref_name }}.exe
+        run: |
+          $exe = 'target/release/GoogleIPv6BlockForVRChat.exe'
+          $actual = (Get-Item $exe).VersionInfo.ProductVersion
+          if ($actual -ne "$env:APP_VERSION.0") { throw "exe のバージョンがタグと一致しません: $actual" }
+          Copy-Item $exe "GoogleIPv6BlockForVRChat-$env:TAG.exe"
         shell: pwsh
 
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3.0.6
         with:
-          files: GoogleIPv6BlockForVRChat-${{ github.ref_name }}.exe
+          tag_name: ${{ env.TAG }}
+          target_commitish: ${{ env.SHA }}
+          files: GoogleIPv6BlockForVRChat-${{ env.TAG }}.exe
+          fail_on_unmatched_files: true
+          body: ${{ inputs.notes }}
           generate_release_notes: true

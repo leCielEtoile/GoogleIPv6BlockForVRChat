@@ -19,11 +19,30 @@
 - 脆弱性に関係しない依存の更新だけでは公開せず、次のリリースに含める。公開が多すぎると、重要な更新が見落とされやすくなるため。
 - 機能を `main` にマージしたら、早めにマイナーとして公開する。未公開の機能が残っていると、脆弱性の修正だけを公開できないため。
 
-## 公開手順
+## バージョンの管理
 
-1. `Cargo.toml` の `version` と、`build.rs` の `FileVersion`・`ProductVersion` を更新し、`cargo build --release` で `Cargo.lock` に反映する。
-2. [動作確認](DEPENDENCIES.md#動作確認)を行い、`main` にマージする。
-3. `main` に `vX.Y.Z` のタグを付けて push する。`release.yml` が exe をビルドし、GitHub Release を作成する。
-4. Release に exe が添付されていることを確認する。
+番号は Git のタグだけで決める。`release.yml` がタグから環境変数 `APP_VERSION` を設定し、`build.rs` が exe に埋め込む。`Cargo.toml` の `version` は常に `0.0.0` とし、手元でビルドした exe も `0.0.0` になる。
+
+## 手動の公開(メジャー、マイナー、不具合修正のパッチ)
+
+1. `main` で[動作確認](DEPENDENCIES.md#動作確認)を行う。
+2. `main` に `vX.Y.Z` のタグを付けて push する。`release.yml` がテストと起動確認を行い、成功すれば GitHub Release を作成する。
+3. Release に exe が添付されていることを確認する。
+
+## 自動の公開(脆弱性対応のパッチ)
+
+`auto-release.yml` が 6 時間ごとに、公開中の版と `main` の `Cargo.lock` を `cargo audit` で比べる。
+
+| 状態 | 動作 |
+|---|---|
+| `main` で直った脆弱性がない | 何もしない |
+| 直った脆弱性があり、アプリ自体の変更(`src`、`build.rs`、`manifest.xml`、`assets`)はない | パッチ番号を上げて公開する |
+| 直った脆弱性があり、アプリ自体の変更が未公開 | 公開せず、Issue を作成する。手動で公開する |
+
+判定だけを試すには、Actions の画面から `Auto release` を `dry_run` を有効にして実行する。
+
+GitHub は、60 日間更新のない公開リポジトリの定期実行を停止する。停止の通知が届いたら、Actions の画面から再開する。
+
+## 変更履歴
 
 変更履歴は GitHub Releases の自動生成に任せ、`CHANGELOG.md` は置かない。

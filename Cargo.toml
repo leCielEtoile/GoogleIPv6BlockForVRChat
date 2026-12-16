@@ -1,6 +1,7 @@
 [package]
 name = "google-ipv6-block-vrchat"
-version = "2.0.0"
+# 公開する版の番号は Git のタグで決める(docs/RELEASING.md)
+version = "0.0.0"
 edition = "2021"
 build = "build.rs"
 
