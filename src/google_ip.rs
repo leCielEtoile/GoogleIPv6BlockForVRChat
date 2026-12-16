@@ -2,7 +2,7 @@ use serde::Deserialize;
 use std::{fmt, net::Ipv6Addr, str::FromStr};
 use thiserror::Error;
 
-const GOOG_JSON_URL: &str = "https://www.gstatic.com/ipranges/goog.json";
+const GOOG_JSON_URL: &str = "https://www.gstatic.com/ipranges/missing.json";
 
 #[derive(Debug, Error)]
 pub enum GoogleIpError {
