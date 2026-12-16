@@ -16,7 +16,7 @@ impl LogManager {
         fs::create_dir_all(&log_dir).ok();
 
         let ts = utc_timestamp_str();
-        let current_file = log_dir.join(format!("{}_UTC.log", ts));
+        let current_file = log_dir.join(format!("{ts}_UTC.log"));
 
         let mgr = Self {
             log_dir,
@@ -59,9 +59,9 @@ impl LogManager {
             return;
         };
         let mut files: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.extension().map_or(false, |ext| ext == "log"))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "log"))
             .collect();
 
         files.sort_by_key(|p| {
@@ -93,7 +93,7 @@ fn utc_timestamp_str() -> String {
     let hour = (s / 3600) % 24;
     let days = s / 86400;
     let (y, mo, d) = days_to_ymd(days);
-    format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, mo, d, hour, min, sec)
+    format!("{y:04}{mo:02}{d:02}_{hour:02}{min:02}{sec:02}")
 }
 
 fn utc_format(t: SystemTime) -> String {
@@ -103,10 +103,7 @@ fn utc_format(t: SystemTime) -> String {
     let hour = (secs / 3600) % 24;
     let days = secs / 86400;
     let (y, mo, d) = days_to_ymd(days);
-    format!(
-        "{:04}-{:02}-{:02} {:02}:{:02}:{:02}",
-        y, mo, d, hour, min, sec
-    )
+    format!("{y:04}-{mo:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
 }
 
 fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
@@ -148,5 +145,18 @@ fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
 }
 
 fn is_leap(y: u64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_days_to_dates() {
+        assert_eq!(days_to_ymd(0), (1970, 1, 1));
+        assert_eq!(days_to_ymd(19_782), (2024, 2, 29));
+        assert_eq!(days_to_ymd(20_453), (2025, 12, 31));
+        assert_eq!(days_to_ymd(20_454), (2026, 1, 1));
+    }
 }
