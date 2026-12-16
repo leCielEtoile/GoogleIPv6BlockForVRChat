@@ -30,7 +30,7 @@ src/
   google_ip.rs      — fetch & validate IPv6 CIDRs from goog.json
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
   update_check.rs   — compare the running version with the latest GitHub Release; open the download page
-  log_manager.rs    — UTC-stamped log files in ./Logs/, rotate keeping newest 4
+  log_manager.rs    — UTC-stamped log files in `Logs/` next to the exe, with rotation
   tray.rs           — system tray icon (programmatic shield shape), Show/Quit menu
 build.rs            — embeds manifest.xml and sets PE metadata via winres; version comes from `APP_VERSION` (set from the tag by build.yml), `0.0.0` otherwise
 manifest.xml        — UAC requireAdministrator
@@ -89,11 +89,15 @@ DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream:
 - Tooltip text reflects current block status.
 - Icon is a 32×32 programmatic shield shape (no external asset required; `assets/icon.ico` used if present).
 
+## Portability
+
+- The app is portable: settings and logs go next to the exe, and nothing else on the machine is written except the firewall rule.
+
 ## Logging
 
-- Log dir: `./Logs/` (relative to exe).
+- Log dir: `Logs/` next to the exe, regardless of the working directory.
 - File name: `yyyyMMdd_HHmmss_UTC.log` (UTC, manual implementation — no `chrono` dependency).
-- Rotation: keeps newest 4 files, deletes the rest on startup.
+- Rotation: keeps the current file and the newest 4 older ones, deletes the rest on startup.
 - `log_error()` exists but is currently unused (`#[allow(dead_code)]`).
 
 ## Build

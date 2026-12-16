@@ -12,7 +12,7 @@ mod state;
 mod tray;
 mod update_check;
 
-use std::rc::Rc;
+use std::{path::PathBuf, rc::Rc};
 use windows::{
     core::w,
     Win32::{
@@ -43,6 +43,11 @@ fn main() {
         return;
     }
 
+    let Some(data_dir) = data_dir() else {
+        show_error("exe のあるフォルダーを確認できませんでした。");
+        return;
+    };
+
     // tokio ランタイムを手動作成（メインスレッドは gpui に渡すため）
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
@@ -62,7 +67,7 @@ fn main() {
     gpui::Application::with_platform(platform)
         .with_quit_mode(gpui::QuitMode::LastWindowClosed)
         .run(move |cx| {
-            let opened = app::open_window(cx, rt_handle);
+            let opened = app::open_window(cx, rt_handle, data_dir);
             cx.spawn(async move |cx| {
                 if let Err(e) = opened.await {
                     show_error(&format!("ウィンドウの作成に失敗しました。\n{e:#}"));
@@ -73,6 +78,12 @@ fn main() {
         });
 
     rt.shutdown_timeout(std::time::Duration::from_secs(5));
+}
+
+/// 設定とログを置くフォルダー。持ち運べるよう、起動方法によらず exe と同じ場所にする。
+fn data_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    Some(exe.parent()?.to_path_buf())
 }
 
 fn create_app_mutex() -> Option<windows::Win32::Foundation::HANDLE> {

@@ -1,9 +1,12 @@
 use std::{
     fs::{self, OpenOptions},
     io::Write,
-    path::PathBuf,
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
+
+/// 今回の分を除いて残す、過去のログの数。
+const KEPT_OLD_LOGS: usize = 4;
 
 pub struct LogManager {
     log_dir: PathBuf,
@@ -11,8 +14,8 @@ pub struct LogManager {
 }
 
 impl LogManager {
-    pub fn new() -> Self {
-        let log_dir = PathBuf::from("Logs");
+    pub fn new(data_dir: &Path) -> Self {
+        let log_dir = data_dir.join("Logs");
         fs::create_dir_all(&log_dir).ok();
 
         let ts = utc_timestamp_str();
@@ -71,7 +74,7 @@ impl LogManager {
         });
         files.reverse();
 
-        for old in files.iter().skip(4) {
+        for old in files.iter().skip(KEPT_OLD_LOGS) {
             fs::remove_file(old).ok();
         }
     }
@@ -151,6 +154,20 @@ fn is_leap(y: u64) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn keeps_five_files_including_the_current_one() {
+        let dir = std::env::temp_dir().join(format!("log-test-{}", std::process::id()));
+        let logs = dir.join("Logs");
+        fs::create_dir_all(&logs).unwrap();
+        for i in 0..8 {
+            fs::write(logs.join(format!("20200101_00000{i}_UTC.log")), "").unwrap();
+        }
+        LogManager::new(&dir);
+        let count = fs::read_dir(&logs).unwrap().count();
+        fs::remove_dir_all(&dir).unwrap();
+        assert_eq!(count, KEPT_OLD_LOGS + 1);
+    }
 
     #[test]
     fn converts_days_to_dates() {
