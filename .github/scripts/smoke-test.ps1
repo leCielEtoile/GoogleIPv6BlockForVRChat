@@ -28,7 +28,9 @@ try {
         $process.Refresh()
         $log = "$(Read-AppLog)"
         if ($process.HasExited) { throw "起動直後に終了しました (コード $($process.ExitCode))" }
-        if ($log -match 'エラー|ERROR') { throw 'ログにエラーがあります' }
+        # 更新確認は GitHub API の回数制限で失敗し得るため、判定から除く
+        $errors = $log -split "`n" | Where-Object { $_ -match 'エラー|ERROR' -and $_ -notmatch '更新確認' }
+        if ($errors) { throw 'ログにエラーがあります' }
         $ready = $process.MainWindowHandle -ne 0 -and $log -match 'IPv6範囲取得完了'
     } until ($ready -or (Get-Date) -gt $deadline)
     if (-not $ready) { throw "90 秒以内に初期化が終わりませんでした (ウィンドウ: $($process.MainWindowHandle))" }

@@ -29,6 +29,7 @@ src/
   firewall.rs       — Windows Firewall rule CRUD via PowerShell
   google_ip.rs      — fetch & validate IPv6 CIDRs from goog.json
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
+  update_check.rs   — compare the running version with the latest GitHub Release; open the download page
   log_manager.rs    — UTC-stamped log files in ./Logs/, rotate keeping newest 4
   tray.rs           — system tray icon (programmatic shield shape), Show/Quit menu
 build.rs            — embeds manifest.xml and sets PE metadata via winres; version comes from `APP_VERSION` (set from the tag by release.yml), `0.0.0` otherwise
@@ -103,6 +104,15 @@ cargo build --release                # optimized (lto + strip + panic=abort)
 ```
 
 Release profile: `opt-level=3`, `lto=true`, `strip=true`, `panic=abort`.
+
+## Update Check
+
+- Queries the GitHub `releases/latest` API at startup, every 24 hours, and on demand. Runs outside the command worker, so it never blocks firewall operations.
+- Automatic failures are only logged; manual failures are shown in the window.
+- A newer version found automatically raises a Windows notification once, through tray-icon's own icon (`TRAY_ICON_ID` in `tray.rs` depends on tray-icon internals and is covered by a test).
+- Never downloads or replaces the exe: auto-merge and auto-release already run without review, so installing stays a user action.
+- The download page opens via `explorer.exe` so the browser does not inherit administrator rights.
+- Development builds (`0.0.0`) skip the automatic check.
 
 ## Policies
 

@@ -12,6 +12,8 @@ fn main() {
     let version = std::env::var(VERSION_ENV).unwrap_or_else(|_| "0.0.0".to_owned());
     let parts = parse_version(&version).expect("APP_VERSION は X.Y.Z の形式で指定してください");
 
+    println!("cargo:rustc-env={VERSION_ENV}={version}");
+
     if std::env::var("CARGO_CFG_TARGET_OS").unwrap_or_default() == "windows" {
         let numeric = parts
             .into_iter()
