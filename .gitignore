@@ -1,6 +1,9 @@
 # Rust build artifacts
 target/
 
+# Python cache
+__pycache__/
+
 # Log files
 *.log
 Logs/
