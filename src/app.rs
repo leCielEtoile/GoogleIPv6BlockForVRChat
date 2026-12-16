@@ -22,7 +22,11 @@ use crate::{
     settings::Settings,
     state::{Blocking, Operation, Status},
     tray::{TrayAction, TrayHandle},
+    update_check::{self, Trigger, UpdateState, Version},
 };
+
+// 常駐したままでも脆弱性の修正に気付けるよう、定期的に確認する
+const UPDATE_CHECK_INTERVAL: std::time::Duration = std::time::Duration::from_hours(24);
 
 const WINDOW_TITLE: &str = "Google IPv6 Block Tool for VRChat";
 
@@ -37,14 +41,25 @@ pub enum AppCommand {
 
 // バックグラウンド → GUI への通知
 pub enum AppEvent {
-    InitializeDone { blocking: Blocking, ip_count: usize },
+    InitializeDone {
+        blocking: Blocking,
+        ip_count: usize,
+    },
     InitializeFailed(String),
     BlockingEnabled,
     BlockingDisabled,
-    TestResult { is_blocked: bool },
+    TestResult {
+        is_blocked: bool,
+    },
     OperationFailed(String),
-    VRChatStateChanged { running: bool },
+    VRChatStateChanged {
+        running: bool,
+    },
     AutostartFailed(String),
+    UpdateChecked {
+        latest: Option<Version>,
+        trigger: Trigger,
+    },
 }
 
 /// 文字色の意味。実際の色はライト/ダークに応じて決める。
@@ -78,6 +93,7 @@ struct AppState {
     message: SharedString,
     message_tone: Tone,
     vrchat_running: bool,
+    update: UpdateState,
 }
 
 pub struct AppView {
@@ -93,7 +109,7 @@ pub struct AppView {
 }
 
 pub fn open_window(cx: &mut gpui::App, rt: Handle) -> Task<gpui::Result<WindowHandle<AppView>>> {
-    let bounds = Bounds::centered(None, size(px(400.0), px(430.0)), cx);
+    let bounds = Bounds::centered(None, size(px(400.0), px(475.0)), cx);
     cx.open_window(
         WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(bounds)),
@@ -162,6 +178,19 @@ impl AppView {
             }
         });
 
+        // 開発用ビルドは版の比較ができないため、自動では確認しない
+        if update_check::current().is_some() {
+            let log_update = Arc::clone(&log);
+            let event_tx_update = event_tx.clone();
+            rt.spawn(async move {
+                loop {
+                    let event = check_update(&log_update, Trigger::Automatic).await;
+                    event_tx_update.send(event).ok();
+                    tokio::time::sleep(UPDATE_CHECK_INTERVAL).await;
+                }
+            });
+        }
+
         // 起動時にレジストリキーを設定と同期（true なら確保）
         if settings.autostart_with_windows {
             rt.spawn_blocking(|| {
@@ -225,6 +254,7 @@ impl AppView {
                 message: "初期化中...".into(),
                 message_tone: Tone::Muted,
                 vrchat_running: false,
+                update: UpdateState::NotChecked,
             },
             cmd_tx,
             event_tx,
@@ -303,6 +333,50 @@ impl AppView {
             AppEvent::AutostartFailed(msg) => {
                 self.set_message(format!("自動起動設定エラー: {msg}"), Tone::Error);
             }
+            AppEvent::UpdateChecked { latest, trigger } => self.apply_update_check(latest, trigger),
+        }
+    }
+
+    fn apply_update_check(&mut self, latest: Option<Version>, trigger: Trigger) {
+        let previous = self.state.update;
+        self.state.update = previous.after_check(update_check::current(), latest, trigger);
+
+        // 同じ版を毎日通知しないよう、状態が変わったときだけ知らせる
+        if let (Trigger::Automatic, UpdateState::Available(version), Some(tray)) =
+            (trigger, self.state.update, &self.tray)
+        {
+            if previous != self.state.update {
+                let notified = tray.notify(
+                    &format!("{version} が公開されています"),
+                    "画面を開くと、ダウンロードページへ進めます。",
+                );
+                if let Err(e) = notified {
+                    self.log.log(&format!("通知エラー: {e}"));
+                }
+            }
+        }
+    }
+
+    fn check_update(&mut self, cx: &mut Context<Self>) {
+        if self.state.update == UpdateState::Checking {
+            return;
+        }
+        self.state.update = UpdateState::Checking;
+        let log = Arc::clone(&self.log);
+        let event_tx = self.event_tx.clone();
+        self.rt.spawn(async move {
+            event_tx
+                .send(check_update(&log, Trigger::Manual).await)
+                .ok();
+        });
+        cx.notify();
+    }
+
+    fn open_download_page(&mut self, cx: &mut Context<Self>) {
+        if let Err(e) = update_check::open_download_page() {
+            self.log.log(&format!("ダウンロードページ表示エラー: {e}"));
+            self.set_message(format!("エラー: {e}"), Tone::Error);
+            cx.notify();
         }
     }
 
@@ -505,6 +579,45 @@ impl Render for AppView {
                         el.child(div().pl_6().text_color(tone.color(dark)).child(text))
                     }),
             )
+            .child(self.render_update(dark, line.into(), cx))
+    }
+}
+
+impl AppView {
+    fn render_update(&self, dark: bool, line: Hsla, cx: &mut Context<Self>) -> Div {
+        let current = update_check::current()
+            .map_or_else(|| "開発用ビルド".to_owned(), |version| version.to_string());
+        let (text, tone) = match self.state.update {
+            UpdateState::NotChecked => (current, Tone::Muted),
+            UpdateState::Checking => (format!("{current}(確認中...)"), Tone::Muted),
+            UpdateState::UpToDate => (format!("{current}(最新です)"), Tone::Muted),
+            UpdateState::Failed => (format!("{current}(確認できませんでした)"), Tone::Warn),
+            UpdateState::Available(latest) => (format!("{latest} が公開されています"), Tone::Warn),
+        };
+        let action = if matches!(self.state.update, UpdateState::Available(_)) {
+            button("open-download", "ダウンロードページを開く", 0x1976d2, true)
+                .on_click(cx.listener(|this, _, _, cx| this.open_download_page(cx)))
+        } else {
+            button(
+                "check-update",
+                "更新を確認",
+                0x616161,
+                self.state.update != UpdateState::Checking,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.check_update(cx)))
+        };
+
+        div()
+            .flex()
+            .flex_none()
+            .items_center()
+            .justify_between()
+            .mt_3()
+            .pt_3()
+            .border_t_1()
+            .border_color(line)
+            .child(div().text_color(tone.color(dark)).child(text))
+            .child(action.px_2().h(px(28.0)))
     }
 }
 
@@ -608,6 +721,20 @@ fn restore_from_tray(window: &Window) {
 }
 
 // ─── ワーカー関数 ──────────────────────────────────────────
+
+async fn check_update(log: &LogManager, trigger: Trigger) -> AppEvent {
+    let latest = match update_check::fetch_latest().await {
+        Ok(version) => {
+            log.log(&format!("更新確認: 最新版は {version}"));
+            Some(version)
+        }
+        Err(e) => {
+            log.log(&format!("更新確認に失敗: {e}"));
+            None
+        }
+    };
+    AppEvent::UpdateChecked { latest, trigger }
+}
 
 async fn worker_initialize(log: &LogManager, cache: &mut Vec<Ipv6Cidr>) -> AppEvent {
     log.log("アプリケーション初期化開始");

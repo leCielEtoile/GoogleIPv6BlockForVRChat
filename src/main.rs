@@ -10,6 +10,7 @@ mod process_monitor;
 mod settings;
 mod state;
 mod tray;
+mod update_check;
 
 use std::rc::Rc;
 use windows::{
