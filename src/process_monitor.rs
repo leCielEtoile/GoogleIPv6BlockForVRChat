@@ -2,8 +2,8 @@ use std::mem;
 use windows::Win32::{
     Foundation::CloseHandle,
     System::Diagnostics::ToolHelp::{
-        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW,
-        PROCESSENTRY32W, TH32CS_SNAPPROCESS,
+        CreateToolhelp32Snapshot, Process32FirstW, Process32NextW, PROCESSENTRY32W,
+        TH32CS_SNAPPROCESS,
     },
 };
 
@@ -14,10 +14,15 @@ pub fn is_process_running(target: &str) -> bool {
         };
 
         let mut entry: PROCESSENTRY32W = mem::zeroed();
-        entry.dwSize = mem::size_of::<PROCESSENTRY32W>() as u32;
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "構造体の大きさは u32 に収まる"
+        )]
+        let size = mem::size_of::<PROCESSENTRY32W>() as u32;
+        entry.dwSize = size;
 
         let mut found = false;
-        if Process32FirstW(snapshot, &mut entry).is_ok() {
+        if Process32FirstW(snapshot, &raw mut entry).is_ok() {
             loop {
                 let len = entry.szExeFile.iter().position(|&c| c == 0).unwrap_or(260);
                 let name = String::from_utf16_lossy(&entry.szExeFile[..len]);
@@ -25,7 +30,7 @@ pub fn is_process_running(target: &str) -> bool {
                     found = true;
                     break;
                 }
-                if Process32NextW(snapshot, &mut entry).is_err() {
+                if Process32NextW(snapshot, &raw mut entry).is_err() {
                     break;
                 }
             }

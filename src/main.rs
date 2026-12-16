@@ -8,6 +8,7 @@ mod google_ip;
 mod log_manager;
 mod process_monitor;
 mod settings;
+mod state;
 mod tray;
 
 use std::rc::Rc;
@@ -19,15 +20,17 @@ use windows::{
         System::Threading::{CreateMutexW, GetCurrentProcess, OpenProcessToken},
         UI::{
             Shell::ShellExecuteW,
-            WindowsAndMessaging::{MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL},
+            WindowsAndMessaging::{
+                MessageBoxW, MB_ICONERROR, MB_ICONINFORMATION, MB_OK, SW_SHOWNORMAL,
+            },
         },
     },
 };
 
 fn main() {
-    // 多重起動防止（_mutex をスコープ末まで保持することで Mutex をロック継続）
-    let _mutex = create_app_mutex();
-    if _mutex.is_none() {
+    // 多重起動防止（mutex をスコープ末まで保持することで Mutex をロック継続）
+    let mutex = create_app_mutex();
+    if mutex.is_none() {
         show_already_running();
         return;
     }
@@ -85,18 +88,22 @@ fn create_app_mutex() -> Option<windows::Win32::Foundation::HANDLE> {
 pub fn is_administrator() -> bool {
     unsafe {
         let mut token = windows::Win32::Foundation::HANDLE::default();
-        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &mut token).is_err() {
+        if OpenProcessToken(GetCurrentProcess(), TOKEN_QUERY, &raw mut token).is_err() {
             return false;
         }
 
         let mut elevation = TOKEN_ELEVATION::default();
+        #[expect(
+            clippy::cast_possible_truncation,
+            reason = "構造体の大きさは u32 に収まる"
+        )]
         let mut size = std::mem::size_of::<TOKEN_ELEVATION>() as u32;
         let ok = GetTokenInformation(
             token,
             TokenElevation,
-            Some(&mut elevation as *mut _ as *mut _),
+            Some((&raw mut elevation).cast()),
             size,
-            &mut size,
+            &raw mut size,
         )
         .is_ok();
 

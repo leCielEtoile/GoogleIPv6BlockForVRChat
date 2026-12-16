@@ -22,13 +22,12 @@ pub async fn test_ipv6_block() -> Result<bool, TestError> {
 }
 
 async fn resolve_google_ipv6() -> Result<Ipv6Addr, TestError> {
-    let addrs = tokio::net::lookup_host("google.com:80").await?;
+    let mut addrs = tokio::net::lookup_host("google.com:80").await?;
     addrs
-        .filter_map(|sa| match sa {
+        .find_map(|sa| match sa {
             std::net::SocketAddr::V6(v6) => Some(*v6.ip()),
-            _ => None,
+            std::net::SocketAddr::V4(_) => None,
         })
-        .next()
         .ok_or(TestError::NoIPv6Address)
 }
 

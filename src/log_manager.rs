@@ -16,9 +16,12 @@ impl LogManager {
         fs::create_dir_all(&log_dir).ok();
 
         let ts = utc_timestamp_str();
-        let current_file = log_dir.join(format!("{}_UTC.log", ts));
+        let current_file = log_dir.join(format!("{ts}_UTC.log"));
 
-        let mgr = Self { log_dir, current_file };
+        let mgr = Self {
+            log_dir,
+            current_file,
+        };
         mgr.rotate_logs();
         mgr.log("ログ開始");
         mgr
@@ -42,21 +45,29 @@ impl LogManager {
     }
 
     fn append(&self, text: &str) {
-        if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.current_file) {
+        if let Ok(mut f) = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(&self.current_file)
+        {
             f.write_all(text.as_bytes()).ok();
         }
     }
 
     fn rotate_logs(&self) {
-        let Ok(entries) = fs::read_dir(&self.log_dir) else { return };
+        let Ok(entries) = fs::read_dir(&self.log_dir) else {
+            return;
+        };
         let mut files: Vec<PathBuf> = entries
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
             .map(|e| e.path())
-            .filter(|p| p.extension().map_or(false, |ext| ext == "log"))
+            .filter(|p| p.extension().is_some_and(|ext| ext == "log"))
             .collect();
 
         files.sort_by_key(|p| {
-            fs::metadata(p).and_then(|m| m.modified()).unwrap_or(UNIX_EPOCH)
+            fs::metadata(p)
+                .and_then(|m| m.modified())
+                .unwrap_or(UNIX_EPOCH)
         });
         files.reverse();
 
@@ -82,7 +93,7 @@ fn utc_timestamp_str() -> String {
     let hour = (s / 3600) % 24;
     let days = s / 86400;
     let (y, mo, d) = days_to_ymd(days);
-    format!("{:04}{:02}{:02}_{:02}{:02}{:02}", y, mo, d, hour, min, sec)
+    format!("{y:04}{mo:02}{d:02}_{hour:02}{min:02}{sec:02}")
 }
 
 fn utc_format(t: SystemTime) -> String {
@@ -92,7 +103,7 @@ fn utc_format(t: SystemTime) -> String {
     let hour = (secs / 3600) % 24;
     let days = secs / 86400;
     let (y, mo, d) = days_to_ymd(days);
-    format!("{:04}-{:02}-{:02} {:02}:{:02}:{:02}", y, mo, d, hour, min, sec)
+    format!("{y:04}-{mo:02}-{d:02} {hour:02}:{min:02}:{sec:02}")
 }
 
 fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
@@ -108,10 +119,25 @@ fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
         year += 1;
     }
     let leap = is_leap(year);
-    let month_days: [u64; 12] = [31, if leap { 29 } else { 28 }, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31];
+    let month_days: [u64; 12] = [
+        31,
+        if leap { 29 } else { 28 },
+        31,
+        30,
+        31,
+        30,
+        31,
+        31,
+        30,
+        31,
+        30,
+        31,
+    ];
     let mut month = 1u64;
     for &md in &month_days {
-        if days < md { break; }
+        if days < md {
+            break;
+        }
         days -= md;
         month += 1;
     }
@@ -119,5 +145,18 @@ fn days_to_ymd(mut days: u64) -> (u64, u64, u64) {
 }
 
 fn is_leap(y: u64) -> bool {
-    (y % 4 == 0 && y % 100 != 0) || y % 400 == 0
+    (y.is_multiple_of(4) && !y.is_multiple_of(100)) || y.is_multiple_of(400)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_days_to_dates() {
+        assert_eq!(days_to_ymd(0), (1970, 1, 1));
+        assert_eq!(days_to_ymd(19_782), (2024, 2, 29));
+        assert_eq!(days_to_ymd(20_453), (2025, 12, 31));
+        assert_eq!(days_to_ymd(20_454), (2026, 1, 1));
+    }
 }

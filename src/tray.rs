@@ -1,3 +1,4 @@
+use crate::state::Blocking;
 use std::sync::Arc;
 use tokio::sync::mpsc::UnboundedSender;
 use tray_icon::{
@@ -52,11 +53,10 @@ impl TrayHandle {
         Ok(Self { icon: tray })
     }
 
-    pub fn update_tooltip(&self, is_blocking: bool) {
-        let text = if is_blocking {
-            "Google IPv6 Block Tool - 有効"
-        } else {
-            "Google IPv6 Block Tool - 無効"
+    pub fn update_tooltip(&self, blocking: Blocking) {
+        let text = match blocking {
+            Blocking::On => "Google IPv6 Block Tool - 有効",
+            Blocking::Off => "Google IPv6 Block Tool - 無効",
         };
         self.icon.set_tooltip(Some(text)).ok();
     }
@@ -75,12 +75,12 @@ fn make_icon() -> Icon {
 
             // シールド形状の判定
             let in_shield = if y < top + 16 {
-                let dist = if x >= cx { x - cx } else { cx - x };
+                let dist = x.abs_diff(cx);
                 dist <= half_w
             } else {
                 // 下部は三角形に絞る
                 let shrink = (y - (top + 16)) * half_w / (SIZE - top - 16).max(1);
-                let dist = if x >= cx { x - cx } else { cx - x };
+                let dist = x.abs_diff(cx);
                 dist + shrink <= half_w
             };
 
@@ -96,5 +96,7 @@ fn make_icon() -> Icon {
         }
     }
 
-    Icon::from_rgba(rgba, SIZE as u32, SIZE as u32).expect("アイコン生成失敗")
+    #[expect(clippy::cast_possible_truncation, reason = "SIZE は 32")]
+    let size = SIZE as u32;
+    Icon::from_rgba(rgba, size, size).expect("アイコン生成失敗")
 }

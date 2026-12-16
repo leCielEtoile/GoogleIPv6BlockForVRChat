@@ -15,10 +15,12 @@ use windows::Win32::{
 };
 
 use crate::{
-    autostart, connection_test, firewall, google_ip,
+    autostart, connection_test, firewall,
+    google_ip::{self, Ipv6Cidr},
     log_manager::LogManager,
     process_monitor,
     settings::Settings,
+    state::{Blocking, Operation, Status},
     tray::{TrayAction, TrayHandle},
 };
 
@@ -30,19 +32,19 @@ const FONT_CANDIDATES: [&str; 4] = ["BIZ UDGothic", "Yu Gothic UI", "Meiryo UI",
 // GUI → バックグラウンドへの指示
 pub enum AppCommand {
     Initialize,
-    EnableBlocking,
-    DisableBlocking,
-    TestConnection,
+    Run(Operation),
 }
 
 // バックグラウンド → GUI への通知
 pub enum AppEvent {
-    InitializeDone { is_blocking: bool, ip_count: usize },
+    InitializeDone { blocking: Blocking, ip_count: usize },
+    InitializeFailed(String),
     BlockingEnabled,
     BlockingDisabled,
     TestResult { is_blocked: bool },
+    OperationFailed(String),
     VRChatStateChanged { running: bool },
-    Error(String),
+    AutostartFailed(String),
 }
 
 /// 文字色の意味。実際の色はライト/ダークに応じて決める。
@@ -72,9 +74,7 @@ impl Tone {
 
 struct AppState {
     is_admin: bool,
-    is_initialized: bool,
-    is_blocking: bool,
-    is_busy: bool,
+    status: Status,
     message: SharedString,
     message_tone: Tone,
     vrchat_running: bool,
@@ -92,10 +92,7 @@ pub struct AppView {
     font: SharedString,
 }
 
-pub fn open_window(
-    cx: &mut gpui::App,
-    rt: Handle,
-) -> Task<gpui::Result<WindowHandle<AppView>>> {
+pub fn open_window(cx: &mut gpui::App, rt: Handle) -> Task<gpui::Result<WindowHandle<AppView>>> {
     let bounds = Bounds::centered(None, size(px(400.0), px(430.0)), cx);
     cx.open_window(
         WindowOptions {
@@ -123,16 +120,16 @@ impl AppView {
         let log_worker = Arc::clone(&log);
         let event_tx_worker = event_tx.clone();
         rt.spawn(async move {
-            let mut ipv6_cache: Vec<String> = Vec::new();
+            let mut ipv6_cache: Vec<Ipv6Cidr> = Vec::new();
 
             while let Some(cmd) = cmd_rx.recv().await {
                 let result = match cmd {
-                    AppCommand::Initialize => {
-                        worker_initialize(&log_worker, &mut ipv6_cache).await
+                    AppCommand::Initialize => worker_initialize(&log_worker, &mut ipv6_cache).await,
+                    AppCommand::Run(Operation::Enable) => {
+                        worker_enable(&log_worker, &ipv6_cache).await
                     }
-                    AppCommand::EnableBlocking => worker_enable(&log_worker, &ipv6_cache).await,
-                    AppCommand::DisableBlocking => worker_disable(&log_worker).await,
-                    AppCommand::TestConnection => worker_test(&log_worker).await,
+                    AppCommand::Run(Operation::Disable) => worker_disable(&log_worker).await,
+                    AppCommand::Run(Operation::Test) => worker_test(&log_worker).await,
                 };
                 event_tx_worker.send(result).ok();
             }
@@ -158,14 +155,18 @@ impl AppView {
                     .unwrap_or(false);
                 if running != prev_running {
                     prev_running = running;
-                    event_tx_monitor.send(AppEvent::VRChatStateChanged { running }).ok();
+                    event_tx_monitor
+                        .send(AppEvent::VRChatStateChanged { running })
+                        .ok();
                 }
             }
         });
 
         // 起動時にレジストリキーを設定と同期（true なら確保）
         if settings.autostart_with_windows {
-            rt.spawn_blocking(|| { autostart::set_enabled(true).ok(); });
+            rt.spawn_blocking(|| {
+                autostart::set_enabled(true).ok();
+            });
         }
 
         // ワーカーからの通知を画面へ反映
@@ -197,7 +198,7 @@ impl AppView {
         .detach();
 
         let tray = TrayHandle::new(tray_tx)
-            .inspect_err(|e| log.log(&format!("トレイアイコン作成エラー: {}", e)))
+            .inspect_err(|e| log.log(&format!("トレイアイコン作成エラー: {e}")))
             .ok();
 
         // 最小化 → 非表示（トレイへ）。トレイがないと復帰できないため、その場合は通常の最小化に留める
@@ -205,7 +206,8 @@ impl AppView {
             cx.observe_window_visibility(window, |_, _, window, _| hide_if_minimized(window))
                 .detach();
         }
-        cx.observe_window_appearance(window, |_, _, cx| cx.notify()).detach();
+        cx.observe_window_appearance(window, |_, _, cx| cx.notify())
+            .detach();
 
         let installed = cx.text_system().all_font_names();
         let font = FONT_CANDIDATES
@@ -219,9 +221,7 @@ impl AppView {
         Self {
             state: AppState {
                 is_admin: crate::is_administrator(),
-                is_initialized: false,
-                is_blocking: false,
-                is_busy: true,
+                status: Status::Initializing,
                 message: "初期化中...".into(),
                 message_tone: Tone::Muted,
                 vrchat_running: false,
@@ -242,99 +242,90 @@ impl AppView {
         self.state.message_tone = tone;
     }
 
-    fn set_blocking(&mut self, is_blocking: bool) {
-        self.state.is_blocking = is_blocking;
+    fn set_idle(&mut self, blocking: Blocking) {
+        self.state.status = Status::Idle(blocking);
         if let Some(tray) = &self.tray {
-            tray.update_tooltip(is_blocking);
+            tray.update_tooltip(blocking);
         }
     }
 
-    fn send_command(&mut self, cmd: AppCommand, message: &'static str) {
-        self.state.is_busy = true;
+    fn start(&mut self, operation: Operation, message: &'static str) {
+        self.state.status = self.state.status.start();
         self.set_message(message, Tone::Muted);
-        self.cmd_tx.send(cmd).ok();
+        self.cmd_tx.send(AppCommand::Run(operation)).ok();
     }
 
     fn handle_event(&mut self, event: AppEvent) {
         match event {
-            AppEvent::InitializeDone { is_blocking, ip_count } => {
-                self.state.is_initialized = true;
-                self.state.is_busy = false;
-                self.set_blocking(is_blocking);
-                self.set_message(format!("初期化完了 (IPv6範囲: {}件)", ip_count), Tone::Muted);
+            AppEvent::InitializeDone { blocking, ip_count } => {
+                self.set_idle(blocking);
+                self.set_message(format!("初期化完了 (IPv6範囲: {ip_count}件)"), Tone::Muted);
+            }
+            AppEvent::InitializeFailed(msg) => {
+                self.state.status = Status::InitializeFailed;
+                self.set_message(format!("エラー: {msg}"), Tone::Error);
             }
             AppEvent::BlockingEnabled => {
-                self.state.is_busy = false;
-                self.set_blocking(true);
+                self.set_idle(Blocking::On);
                 self.set_message("IPv6ブロックを有効化しました。", Tone::Muted);
             }
             AppEvent::BlockingDisabled => {
-                self.state.is_busy = false;
-                self.set_blocking(false);
+                self.set_idle(Blocking::Off);
                 self.set_message("IPv6ブロックを無効化しました。", Tone::Muted);
             }
             AppEvent::TestResult { is_blocked } => {
-                self.state.is_busy = false;
+                self.state.status = self.state.status.finish();
                 if is_blocked {
                     self.set_message("✓ IPv6ブロックが正常に機能しています。", Tone::Ok);
                 } else {
                     self.set_message("⚠ IPv6ブロックが機能していません。", Tone::Error);
                 }
             }
+            AppEvent::OperationFailed(msg) => {
+                self.state.status = self.state.status.finish();
+                self.set_message(format!("エラー: {msg}"), Tone::Error);
+            }
             AppEvent::VRChatStateChanged { running } => {
                 self.state.vrchat_running = running;
-                if self.settings.auto_block_with_vrchat
-                    && self.state.is_initialized
-                    && !self.state.is_busy
-                {
-                    if running && !self.state.is_blocking {
-                        self.send_command(
-                            AppCommand::EnableBlocking,
-                            "VRChat検出: IPv6ブロックを有効化中...",
-                        );
-                    } else if !running && self.state.is_blocking {
-                        self.send_command(
-                            AppCommand::DisableBlocking,
-                            "VRChat終了: IPv6ブロックを無効化中...",
-                        );
-                    }
+                if !self.settings.auto_block_with_vrchat {
+                    return;
+                }
+                if let Some(operation) = self.state.status.vrchat_operation(running) {
+                    let message = if running {
+                        "VRChat検出: IPv6ブロックを有効化中..."
+                    } else {
+                        "VRChat終了: IPv6ブロックを無効化中..."
+                    };
+                    self.start(operation, message);
                 }
             }
-            AppEvent::Error(msg) => {
-                self.state.is_busy = false;
-                self.set_message(format!("エラー: {}", msg), Tone::Error);
+            // 進行中のブロック操作とは無関係のため、状態は変えない
+            AppEvent::AutostartFailed(msg) => {
+                self.set_message(format!("自動起動設定エラー: {msg}"), Tone::Error);
             }
         }
     }
 
-    fn can_toggle(&self) -> bool {
-        self.state.is_initialized && self.state.is_admin && !self.state.is_busy
-    }
-
-    fn can_test(&self) -> bool {
-        self.state.is_blocking && !self.state.is_busy
+    fn toggle_operation(&self) -> Option<Operation> {
+        self.state
+            .status
+            .toggle_operation()
+            .filter(|_| self.state.is_admin)
     }
 
     fn toggle_blocking(&mut self, cx: &mut Context<Self>) {
         // 再描画前の連打で二重に送らないよう、押下時にも判定する
-        if !self.can_toggle() {
-            return;
+        if let Some(operation) = self.toggle_operation() {
+            self.start(operation, "処理中...");
+            cx.notify();
         }
-        let cmd = if self.state.is_blocking {
-            AppCommand::DisableBlocking
-        } else {
-            AppCommand::EnableBlocking
-        };
-        self.send_command(cmd, "処理中...");
-        cx.notify();
     }
 
     fn test_connection(&mut self, cx: &mut Context<Self>) {
-        if !self.can_test() {
-            return;
+        if let Some(operation) = self.state.status.test_operation() {
+            self.start(operation, "接続テスト中...");
+            cx.notify();
         }
-        self.send_command(AppCommand::TestConnection, "接続テスト中...");
-        cx.notify();
     }
 
     fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
@@ -349,8 +340,8 @@ impl AppView {
                 if enabled { "有効化" } else { "無効化" }
             ));
             if let Err(e) = autostart::set_enabled(enabled) {
-                log.log(&format!("自動起動設定エラー: {}", e));
-                event_tx.send(AppEvent::Error(format!("自動起動設定エラー: {}", e))).ok();
+                log.log(&format!("自動起動設定エラー: {e}"));
+                event_tx.send(AppEvent::AutostartFailed(e)).ok();
             }
         });
         cx.notify();
@@ -389,20 +380,24 @@ impl Render for AppView {
         };
 
         // ステータスラベル
-        let (status_text, status_tone) = if !self.state.is_initialized {
-            ("初期化中...", Tone::Muted)
-        } else if self.state.is_blocking {
-            ("IPv6ブロック: 有効", Tone::Ok)
-        } else {
-            ("IPv6ブロック: 無効", Tone::Error)
+        let (status_text, status_tone) = match self.state.status {
+            Status::Initializing => ("初期化中...", Tone::Muted),
+            Status::InitializeFailed => ("初期化失敗", Tone::Error),
+            Status::Idle(Blocking::On) | Status::Working(Blocking::On) => {
+                ("IPv6ブロック: 有効", Tone::Ok)
+            }
+            Status::Idle(Blocking::Off) | Status::Working(Blocking::Off) => {
+                ("IPv6ブロック: 無効", Tone::Error)
+            }
         };
 
-        let (toggle_text, toggle_color) = if !self.state.is_admin {
-            ("権限不足", 0x757575)
-        } else if self.state.is_blocking {
-            ("無効化", 0xd32f2f)
+        let (toggle_text, toggle_color) = if self.state.is_admin {
+            match self.state.status.blocking() {
+                Some(Blocking::On) => ("無効化", 0xd32f2f),
+                Some(Blocking::Off) | None => ("有効化", 0x2e7d32),
+            }
         } else {
-            ("有効化", 0x2e7d32)
+            ("権限不足", 0x757575)
         };
 
         div()
@@ -439,16 +434,26 @@ impl Render for AppView {
                             .child(status_text),
                     )
                     .child(
-                        button("toggle", toggle_text, toggle_color, self.can_toggle())
-                            .w(px(140.0))
-                            .h(px(40.0))
-                            .on_click(cx.listener(|this, _, _, cx| this.toggle_blocking(cx))),
+                        button(
+                            "toggle",
+                            toggle_text,
+                            toggle_color,
+                            self.toggle_operation().is_some(),
+                        )
+                        .w(px(140.0))
+                        .h(px(40.0))
+                        .on_click(cx.listener(|this, _, _, cx| this.toggle_blocking(cx))),
                     )
                     .child(
-                        button("test", "IPv6ブロック確認", 0x1976d2, self.can_test())
-                            .w(px(140.0))
-                            .h(px(36.0))
-                            .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
+                        button(
+                            "test",
+                            "IPv6ブロック確認",
+                            0x1976d2,
+                            self.state.status.test_operation().is_some(),
+                        )
+                        .w(px(140.0))
+                        .h(px(36.0))
+                        .on_click(cx.listener(|this, _, _, cx| this.test_connection(cx))),
                     ),
             )
             .child(
@@ -539,7 +544,11 @@ fn checkbox(id: &'static str, label: &'static str, checked: bool, line: Hsla) ->
         .id(id)
         .role(Role::CheckBox)
         .aria_label(label)
-        .aria_toggled(if checked { Toggled::True } else { Toggled::False })
+        .aria_toggled(if checked {
+            Toggled::True
+        } else {
+            Toggled::False
+        })
         .tab_index(0)
         .flex()
         .items_center()
@@ -571,9 +580,11 @@ fn checkbox(id: &'static str, label: &'static str, checked: bool, line: Hsla) ->
 // 描画中の再入を避けるため、非同期版の ShowWindowAsync を使う。
 
 fn hwnd(window: &Window) -> Option<HWND> {
-    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
-        RawWindowHandle::Win32(handle) => Some(HWND(handle.hwnd.get() as *mut _)),
-        _ => None,
+    let handle = HasWindowHandle::window_handle(window).ok()?.as_raw();
+    if let RawWindowHandle::Win32(handle) = handle {
+        Some(HWND(handle.hwnd.get() as *mut _))
+    } else {
+        None
     }
 }
 
@@ -598,37 +609,41 @@ fn restore_from_tray(window: &Window) {
 
 // ─── ワーカー関数 ──────────────────────────────────────────
 
-async fn worker_initialize(log: &LogManager, cache: &mut Vec<String>) -> AppEvent {
+async fn worker_initialize(log: &LogManager, cache: &mut Vec<Ipv6Cidr>) -> AppEvent {
     log.log("アプリケーション初期化開始");
-    match firewall::is_rule_exists().await {
-        Ok(is_blocking) => {
-            match google_ip::load_ipv6_ranges().await {
-                Ok(ranges) => {
-                    let count = ranges.len();
-                    log.log(&format!("IPv6範囲取得完了: {}件", count));
-                    *cache = ranges;
-                    AppEvent::InitializeDone { is_blocking, ip_count: count }
-                }
-                Err(e) => {
-                    log.log_error("IPv6範囲取得エラー", &e);
-                    AppEvent::Error(e.to_string())
+    match firewall::current_blocking().await {
+        Ok(blocking) => match google_ip::load_ipv6_ranges().await {
+            Ok(ranges) => {
+                let count = ranges.len();
+                log.log(&format!("IPv6範囲取得完了: {count}件"));
+                *cache = ranges;
+                AppEvent::InitializeDone {
+                    blocking,
+                    ip_count: count,
                 }
             }
-        }
+            Err(e) => {
+                log.log_error("IPv6範囲取得エラー", &e);
+                AppEvent::InitializeFailed(e.to_string())
+            }
+        },
         Err(e) => {
             log.log_error("ファイアウォール確認エラー", &e);
-            AppEvent::Error(e.to_string())
+            AppEvent::InitializeFailed(e.to_string())
         }
     }
 }
 
-async fn worker_enable(log: &LogManager, cache: &[String]) -> AppEvent {
+async fn worker_enable(log: &LogManager, cache: &[Ipv6Cidr]) -> AppEvent {
     log.log("IPv6ブロック有効化開始");
     match firewall::enable_blocking(cache).await {
-        Ok(()) => { log.log("IPv6ブロック有効化完了"); AppEvent::BlockingEnabled }
+        Ok(()) => {
+            log.log("IPv6ブロック有効化完了");
+            AppEvent::BlockingEnabled
+        }
         Err(e) => {
             log.log_error("IPv6ブロック有効化エラー", &e);
-            AppEvent::Error(e.to_string())
+            AppEvent::OperationFailed(e.to_string())
         }
     }
 }
@@ -636,10 +651,13 @@ async fn worker_enable(log: &LogManager, cache: &[String]) -> AppEvent {
 async fn worker_disable(log: &LogManager) -> AppEvent {
     log.log("IPv6ブロック無効化開始");
     match firewall::disable_blocking().await {
-        Ok(()) => { log.log("IPv6ブロック無効化完了"); AppEvent::BlockingDisabled }
+        Ok(()) => {
+            log.log("IPv6ブロック無効化完了");
+            AppEvent::BlockingDisabled
+        }
         Err(e) => {
             log.log_error("IPv6ブロック無効化エラー", &e);
-            AppEvent::Error(e.to_string())
+            AppEvent::OperationFailed(e.to_string())
         }
     }
 }
@@ -648,12 +666,19 @@ async fn worker_test(log: &LogManager) -> AppEvent {
     log.log("IPv6ブロック確認テスト開始");
     match connection_test::test_ipv6_block().await {
         Ok(is_blocked) => {
-            log.log(&format!("テスト結果: {}", if is_blocked { "ブロック済み" } else { "未ブロック" }));
+            log.log(&format!(
+                "テスト結果: {}",
+                if is_blocked {
+                    "ブロック済み"
+                } else {
+                    "未ブロック"
+                }
+            ));
             AppEvent::TestResult { is_blocked }
         }
         Err(e) => {
             log.log_error("接続テストエラー", &e);
-            AppEvent::Error(e.to_string())
+            AppEvent::OperationFailed(e.to_string())
         }
     }
 }

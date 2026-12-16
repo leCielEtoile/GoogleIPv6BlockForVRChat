@@ -13,7 +13,7 @@
 
 ## 必要な環境
 
-- Rust 安定版(1.100.1 で確認済み)。gpui 0.3.0 は 1.94.1 ではコンパイルできない。
+- Rust(版は `rust-toolchain.toml` で固定。rustup が自動で導入する)。gpui 0.3.0 は 1.94.1 ではコンパイルできない。
 - `cargo install --locked cargo-audit cargo-outdated`
 - `gh extension install github/gh-actions-lock`(GitHub Actions のロック用)
 - WSL 上のファイルを `cargo.exe` でビルドする場合、debug ビルドには `CARGO_INCREMENTAL=0` が必要。
@@ -48,12 +48,26 @@ gpui は 1.0 未満で破壊的変更があり得るため、`gpui` と `gpui_pl
 
 起動、トレイ常駐、自動起動、VRChat 連動、ブロック・解除、接続テスト
 
+## CI で確認すること
+
+`build.yml` は PR と `main` で次を確認する。`main` へのマージには成功が必須。
+
+| 確認 | 防ぐもの |
+|---|---|
+| `cargo fmt --check` | 整形の差による不要な差分 |
+| `cargo clippy -- -D warnings` | 列挙子の対応漏れなど(設定は `Cargo.toml` の `[lints]`) |
+| `cargo test -- --include-ignored` | 状態遷移、外部データの解析、設定の互換性、ファイアウォール操作の不具合 |
+| `smoke-test.ps1` | 起動、画面の作成、トレイ、HTTPS 通信、終了、マニフェストの不具合 |
+
+テストの exe も管理者権限を要求するため、手元で `cargo test` を実行するときは管理者のターミナルを使う。`--include-ignored` を付けると実際のファイアウォール規則を変更する。
+
+画面の見た目は検出できない。
+
 ## GitHub Actions のロック
 
 ワークフローが使う Action は `.github/workflows/actions.lock` でコミット単位に固定している。このファイルは手で編集しない。
 
 - Dependabot は Action の更新 PR でロックファイルも更新する。
 - `uses:` を変更したとき、またはワークフローを追加したときは `gh actions-lock` を実行し、差分をコミットする。
-- `dtolnay/rust-toolchain@stable` はブランチ指定のため、Action 側の更新は `gh actions-lock --relock` で取り込む。固定されるのは Action のコードだけで、Rust は常に最新の安定版が入る。
 - 検証は `gh actions-lock --verify` で行う。
 - `release.yml` はタグの push でのみ動くため、PR の CI では検証されない。

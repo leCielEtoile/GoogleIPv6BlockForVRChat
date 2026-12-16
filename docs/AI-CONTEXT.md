@@ -25,6 +25,7 @@ Target: Windows x64 only. Uses system PowerShell for firewall operations.
 src/
   main.rs           — entry point: mutex, UAC elevation, tokio + gpui bootstrap
   app.rs            — GUI (`AppView: gpui::Render`), command/event channels, background worker dispatch, tray hide/restore
+  state.rs          — blocking state machine (`Status`, `Blocking`, `Operation`); no gpui/OS dependency, unit-tested
   firewall.rs       — Windows Firewall rule CRUD via PowerShell
   google_ip.rs      — fetch & validate IPv6 CIDRs from goog.json
   connection_test.rs — verify block via DNS lookup + TCP connect to google.com over IPv6
@@ -41,18 +42,18 @@ GUI thread (gpui)            Background tokio task
      |                               |
      |--AppCommand (mpsc)----------->|
      |                        match cmd {
-     |                          Initialize → is_rule_exists() + load_ipv6_ranges()
-     |                          Enable     → enable_blocking(ipv6_cache)
-     |                          Disable    → disable_blocking()
-     |                          Test       → test_ipv6_block()
+     |                          Initialize → current_blocking() + load_ipv6_ranges()
+     |                          Run(Enable)  → enable_blocking(ipv6_cache)
+     |                          Run(Disable) → disable_blocking()
+     |                          Run(Test)    → test_ipv6_block()
      |                        }
      |<--AppEvent (mpsc)-------------|
      | cx.notify()
 ```
 
 - `AppState` holds all display state; updated only from `handle_event()`, which a gpui foreground task calls for each received event.
-- IPv6 CIDR list is fetched once at startup and cached in the worker (`ipv6_cache: Vec<String>`).
-- `is_busy = true` while any command is in-flight; buttons are disabled during this period.
+- IPv6 CIDR list is fetched once at startup and cached in the worker (`ipv6_cache: Vec<Ipv6Cidr>`).
+- `Status` encodes both progress and blocking state; buttons and the VRChat watcher can only start an `Operation` that `Status` returns.
 
 ## Firewall Management
 
@@ -65,7 +66,7 @@ Implemented in [src/firewall.rs](../src/firewall.rs). Uses `powershell.exe -Exec
 
 ## Google IP Ranges
 
-Fetched from `https://www.gstatic.com/ipranges/goog.json` at startup. Only `ipv6Prefix` fields are extracted. Each CIDR is validated with `is_valid_ipv6_cidr()` (parses addr + checks prefix ≤ 128).
+Fetched from `https://www.gstatic.com/ipranges/goog.json` at startup. Only `ipv6Prefix` fields are extracted. Each CIDR is parsed into `Ipv6Cidr` (addr + prefix ≤ 128); firewall functions accept only this type, so no raw string reaches PowerShell.
 
 ## Connection Test
 

@@ -1,3 +1,4 @@
+use crate::{google_ip::Ipv6Cidr, state::Blocking};
 use std::process::Stdio;
 use thiserror::Error;
 use tokio::process::Command;
@@ -12,27 +13,27 @@ pub enum FirewallError {
     Timeout,
     #[error("有効なIPv6範囲がありません")]
     NoValidRanges,
+    #[error("PowerShellの出力が想定と異なります: {0}")]
+    UnexpectedOutput(String),
     #[error("IOエラー: {0}")]
     Io(#[from] std::io::Error),
 }
 
-pub async fn is_rule_exists() -> Result<bool, FirewallError> {
+pub async fn current_blocking() -> Result<Blocking, FirewallError> {
     let script = format!(
         "if (Get-NetFirewallRule -DisplayName '{RULE_NAME}' -ErrorAction SilentlyContinue) \
          {{ Write-Output 'EXISTS' }} else {{ Write-Output 'NOT_EXISTS' }}"
     );
     let output = run_powershell(&script).await?;
-    Ok(output.trim().eq_ignore_ascii_case("EXISTS"))
+    match output.trim() {
+        "EXISTS" => Ok(Blocking::On),
+        "NOT_EXISTS" => Ok(Blocking::Off),
+        other => Err(FirewallError::UnexpectedOutput(other.to_owned())),
+    }
 }
 
-pub async fn enable_blocking(ipv6_ranges: &[String]) -> Result<(), FirewallError> {
-    let valid: Vec<&str> = ipv6_ranges
-        .iter()
-        .filter(|r| crate::google_ip::is_valid_ipv6_cidr(r))
-        .map(String::as_str)
-        .collect();
-
-    if valid.is_empty() {
+pub async fn enable_blocking(ipv6_ranges: &[Ipv6Cidr]) -> Result<(), FirewallError> {
+    if ipv6_ranges.is_empty() {
         return Err(FirewallError::NoValidRanges);
     }
 
@@ -40,14 +41,18 @@ pub async fn enable_blocking(ipv6_ranges: &[String]) -> Result<(), FirewallError
     disable_blocking().await?;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
-    let addresses = valid.join("', '");
+    let addresses = ipv6_ranges
+        .iter()
+        .map(Ipv6Cidr::to_string)
+        .collect::<Vec<_>>()
+        .join("', '");
     let script = format!(
         r#"
 try {{
     $addresses = @('{addresses}')
     New-NetFirewallRule -Name '{RULE_NAME}' -DisplayName '{RULE_NAME}' `
         -Direction Outbound -Protocol Any -RemoteAddress $addresses `
-        -Action Block -Enabled True
+        -Action Block -Enabled True -ErrorAction Stop
     Write-Output 'SUCCESS'
 }} catch {{
     Write-Output "CATCH: $($_.Exception.Message)"
@@ -73,18 +78,21 @@ pub async fn disable_blocking() -> Result<(), FirewallError> {
 
 async fn run_powershell(script: &str) -> Result<String, FirewallError> {
     let child = Command::new("powershell.exe")
-        .args(["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", script])
+        .args([
+            "-ExecutionPolicy",
+            "Bypass",
+            "-NoProfile",
+            "-Command",
+            script,
+        ])
         .creation_flags(0x08000000) // CREATE_NO_WINDOW
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()?;
 
-    let output = tokio::time::timeout(
-        std::time::Duration::from_secs(30),
-        child.wait_with_output(),
-    )
-    .await
-    .map_err(|_| FirewallError::Timeout)??;
+    let output = tokio::time::timeout(std::time::Duration::from_secs(30), child.wait_with_output())
+        .await
+        .map_err(|_| FirewallError::Timeout)??;
 
     let stdout = String::from_utf8_lossy(&output.stdout).into_owned();
     let stderr = String::from_utf8_lossy(&output.stderr).trim().to_owned();
@@ -92,10 +100,10 @@ async fn run_powershell(script: &str) -> Result<String, FirewallError> {
     if !output.status.success() {
         // Write-Error は PowerShell 内部ストリームへ書くため stderr は空になりやすい。
         // stdout に CATCH: プレフィックスで出力したエラーメッセージをフォールバックとして使用する。
-        let detail = if !stderr.is_empty() {
-            stderr
-        } else {
+        let detail = if stderr.is_empty() {
             stdout.trim().to_owned()
+        } else {
+            stderr
         };
         return Err(FirewallError::ProcessFailed {
             code: output.status.code().unwrap_or(-1),
@@ -104,4 +112,28 @@ async fn run_powershell(script: &str) -> Result<String, FirewallError> {
     }
 
     Ok(stdout)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn rejects_empty_ranges() {
+        assert!(matches!(
+            enable_blocking(&[]).await,
+            Err(FirewallError::NoValidRanges)
+        ));
+    }
+
+    /// 実際のファイアウォールを変更するため、使い捨ての CI 環境でのみ実行する。
+    #[tokio::test]
+    #[ignore = "ファイアウォールを変更する"]
+    async fn creates_and_removes_the_rule() {
+        let ranges = ["2001:4860::/32".parse().unwrap()];
+        enable_blocking(&ranges).await.unwrap();
+        assert_eq!(current_blocking().await.unwrap(), Blocking::On);
+        disable_blocking().await.unwrap();
+        assert_eq!(current_blocking().await.unwrap(), Blocking::Off);
+    }
 }

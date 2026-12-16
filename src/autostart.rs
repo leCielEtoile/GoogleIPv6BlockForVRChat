@@ -10,7 +10,13 @@ pub fn is_enabled() -> bool {
         "$null -ne (Get-ItemProperty -Path '{REG_PATH}' -Name '{VALUE_NAME}' -ErrorAction SilentlyContinue)"
     );
     let Ok(output) = Command::new("powershell.exe")
-        .args(["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", &script])
+        .args([
+            "-ExecutionPolicy",
+            "Bypass",
+            "-NoProfile",
+            "-Command",
+            &script,
+        ])
         .creation_flags(0x08000000)
         .output()
     else {
@@ -25,9 +31,7 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
     let script = if enable {
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
         let exe_str = exe.to_string_lossy();
-        format!(
-            "Set-ItemProperty -Path '{REG_PATH}' -Name '{VALUE_NAME}' -Value '\"{exe_str}\"'"
-        )
+        format!("Set-ItemProperty -Path '{REG_PATH}' -Name '{VALUE_NAME}' -Value '\"{exe_str}\"'")
     } else {
         format!(
             "Remove-ItemProperty -Path '{REG_PATH}' -Name '{VALUE_NAME}' -ErrorAction SilentlyContinue"
@@ -35,7 +39,13 @@ pub fn set_enabled(enable: bool) -> Result<(), String> {
     };
 
     let output = Command::new("powershell.exe")
-        .args(["-ExecutionPolicy", "Bypass", "-NoProfile", "-Command", &script])
+        .args([
+            "-ExecutionPolicy",
+            "Bypass",
+            "-NoProfile",
+            "-Command",
+            &script,
+        ])
         .creation_flags(0x08000000)
         .output()
         .map_err(|e| e.to_string())?;
