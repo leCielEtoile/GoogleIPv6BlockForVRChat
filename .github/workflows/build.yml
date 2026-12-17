@@ -129,6 +129,10 @@ jobs:
         run: |
           mkdir dist
           cargo about generate --locked --fail -o dist/THIRD-PARTY-LICENSES.txt about.hbs
+          # aws-lc はクレートに埋め込まれた C のコードで、独自のライセンス文書を持つ
+          aws_lc=$(cargo metadata --locked --format-version 1 |
+            jq -r '.packages[] | select(.name == "aws-lc-sys") | .manifest_path | sub("Cargo.toml$"; "aws-lc/LICENSE")')
+          { printf '%80s\n' '' | tr ' ' =; printf 'aws-lc\n\n'; cat "$aws_lc"; } >> dist/THIRD-PARTY-LICENSES.txt
 
       - name: Generate SBOM
         run: |

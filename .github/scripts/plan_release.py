@@ -11,10 +11,12 @@ import re
 import shlex
 import subprocess
 import sys
+import tomllib
 from pathlib import Path
 
 # 利用者から見た動作を変えるファイル。変更が未公開なら、パッチとして自動公開しない
-BEHAVIOR_PATHS = ["src", "build.rs", "manifest.xml", "assets"]
+BEHAVIOR_PATHS = ["src", "build.rs", "manifest.xml", "assets", ".cargo"]
+DEPENDENCY_TABLES = ("dependencies", "build-dependencies")
 AUDIT = shlex.split(os.environ.get("CARGO_AUDIT", "cargo audit"))
 
 
@@ -54,15 +56,60 @@ def next_patch(tag: str) -> str:
     return f"v{major}.{minor}.{patch + 1}"
 
 
+def compatible_version(requirement: str) -> str:
+    """互換性のある更新なら同じになる値。`=` で固定したものは、版が変われば必ず異なる。"""
+    if not re.fullmatch(r"\d+(\.\d+)*", requirement):
+        return requirement
+    major, *rest = requirement.split(".")
+    return ".".join(["0", *rest[:1]]) if major == "0" else major
+
+
+def behavior_settings(manifest: str) -> dict[str, object]:
+    """Cargo.toml のうち、exe の動作を変え得る設定。互換性のある依存更新では変わらない。"""
+    data = tomllib.loads(manifest)
+    settings = {
+        f"[{table}]": data[table] for table in ("features", "profile") if table in data
+    }
+    tables = [data, *data.get("target", {}).values()]
+    for table, kind in ((t, k) for t in tables for k in DEPENDENCY_TABLES):
+        for name, spec in table.get(kind, {}).items():
+            spec = {"version": spec} if isinstance(spec, str) else spec
+            version = compatible_version(spec.get("version", ""))
+            settings[name] = {**spec, "version": version}
+    return settings
+
+
+def manifest_changes(released: str, current: str) -> list[str]:
+    old, new = behavior_settings(released), behavior_settings(current)
+    return [
+        f"Cargo.toml: {key}"
+        for key in sorted(old.keys() | new.keys())
+        if old.get(key) != new.get(key)
+    ]
+
+
 def plan(
     released: dict[tuple[str, str], str],
     current: dict[tuple[str, str], str],
     unreleased_changes: list[str],
+    tag_exists: bool = False,
 ) -> tuple[str, str]:
     """(action, notes) を返す。"""
     fixed = [text for key, text in sorted(released.items()) if key not in current]
     if not fixed:
         return "none", ""
+    if tag_exists:
+        # 既存のタグに別のコミットの exe を結び付けてしまい、公開後は直せない
+        return "blocked", "\n".join(
+            [
+                "次の脆弱性は `main` で修正済みですが、公開中の版には残っています。",
+                "",
+                *fixed,
+                "",
+                "次の番号のタグが公開されないまま残っているため、自動では公開していません。"
+                "失敗した公開をやり直すか、タグを削除してください。",
+            ]
+        )
     if unreleased_changes:
         lines = [
             "次の脆弱性は `main` で修正済みですが、公開中の版には残っています。",
@@ -88,7 +135,14 @@ def main() -> None:
 
     changes = git("diff", "--name-only", latest, "HEAD", "--", *BEHAVIOR_PATHS)
     action, notes = plan(
-        audit(str(released_lock)), audit("Cargo.lock"), changes.splitlines()
+        audit(str(released_lock)),
+        audit("Cargo.lock"),
+        changes.splitlines()
+        + manifest_changes(
+            git("show", f"{latest}:Cargo.toml"),
+            Path("Cargo.toml").read_text(encoding="utf-8"),
+        ),
+        tag_exists=bool(git("tag", "--list", tag).strip()),
     )
 
     print(f"{latest} -> {action} ({tag})\n{notes}")
