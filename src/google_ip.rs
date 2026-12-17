@@ -30,7 +30,13 @@ pub async fn load_ipv6_ranges() -> Result<Vec<Ipv6Cidr>, GoogleIpError> {
         .timeout(std::time::Duration::from_secs(30))
         .build()?;
 
-    let json = client.get(GOOG_JSON_URL).send().await?.text().await?;
+    let json = client
+        .get(GOOG_JSON_URL)
+        .send()
+        .await?
+        .error_for_status()?
+        .text()
+        .await?;
     let ranges = parse_ipv6_ranges(&json)?;
 
     if ranges.is_empty() {

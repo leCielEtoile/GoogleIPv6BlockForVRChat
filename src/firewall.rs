@@ -39,38 +39,59 @@ pub async fn enable_blocking(ipv6_ranges: &[Ipv6Cidr]) -> Result<(), FirewallErr
     disable_blocking().await?;
     tokio::time::sleep(std::time::Duration::from_secs(1)).await;
 
+    let addresses = address_list(ipv6_ranges);
+    run_checked(&format!(
+        "New-NetFirewallRule -Name '{RULE_NAME}' -DisplayName '{RULE_NAME}' `
+        -Direction Outbound -Protocol Any -RemoteAddress {addresses} `
+        -Action Block -Enabled True | Out-Null"
+    ))
+    .await
+}
+
+/// 有効な規則の対象を、最新の範囲に置き換える。規則は消さないため、途中でブロックは途切れない。
+pub async fn update_ranges(ipv6_ranges: &[Ipv6Cidr]) -> Result<(), FirewallError> {
+    if ipv6_ranges.is_empty() {
+        return Err(FirewallError::NoValidRanges);
+    }
+    let addresses = address_list(ipv6_ranges);
+    run_checked(&format!(
+        "Set-NetFirewallRule -DisplayName '{RULE_NAME}' -RemoteAddress {addresses}"
+    ))
+    .await
+}
+
+pub async fn disable_blocking() -> Result<(), FirewallError> {
+    // Remove-NetFirewallRule は規則がないと失敗するため、存在を確認してから削除する
+    run_checked(&format!(
+        "$rule = @{{ DisplayName = '{RULE_NAME}'; ErrorAction = 'SilentlyContinue' }}
+    if (Get-NetFirewallRule @rule) {{ Remove-NetFirewallRule -DisplayName '{RULE_NAME}' }}
+    if (Get-NetFirewallRule @rule) {{ throw '規則を削除できませんでした' }}"
+    ))
+    .await
+}
+
+fn address_list(ipv6_ranges: &[Ipv6Cidr]) -> String {
     let addresses = ipv6_ranges
         .iter()
         .map(Ipv6Cidr::to_string)
         .collect::<Vec<_>>()
         .join("', '");
-    let script = format!(
-        r#"
-try {{
-    $addresses = @('{addresses}')
-    New-NetFirewallRule -Name '{RULE_NAME}' -DisplayName '{RULE_NAME}' `
-        -Direction Outbound -Protocol Any -RemoteAddress $addresses `
-        -Action Block -Enabled True -ErrorAction Stop
-    Write-Output 'SUCCESS'
-}} catch {{
-    Write-Output "CATCH: $($_.Exception.Message)"
-    exit 1
-}}"#
-    );
-
-    run_powershell(&script).await?;
-    Ok(())
+    format!("@('{addresses}')")
 }
 
-pub async fn disable_blocking() -> Result<(), FirewallError> {
-    // ルールが存在する場合のみ削除する。
-    // Remove-NetFirewallRule はルール不在でも -ErrorAction に関わらず exit 1 を返す環境があるため
-    // Get-NetFirewallRule で存在確認してから削除し、最後に exit 0 で成功を保証する。
-    let script = format!(
-        "if (Get-NetFirewallRule -DisplayName '{RULE_NAME}' -ErrorAction SilentlyContinue) \
-         {{ Remove-NetFirewallRule -DisplayName '{RULE_NAME}' }}; exit 0"
-    );
-    run_powershell(&script).await?;
+/// 途中のエラーを必ず失敗として返す。
+async fn run_checked(body: &str) -> Result<(), FirewallError> {
+    run_powershell(&format!(
+        "$ErrorActionPreference = 'Stop'
+try {{
+    {body}
+    exit 0
+}} catch {{
+    Write-Output \"CATCH: $($_.Exception.Message)\"
+    exit 1
+}}"
+    ))
+    .await?;
     Ok(())
 }
 
@@ -93,7 +114,19 @@ mod tests {
         let ranges = ["2001:4860::/32".parse().unwrap()];
         enable_blocking(&ranges).await.unwrap();
         assert_eq!(current_blocking().await.unwrap(), Blocking::On);
+
+        let updated = ["2404:6800::/32".parse().unwrap()];
+        update_ranges(&updated).await.unwrap();
+        let script = format!(
+            "(Get-NetFirewallRule -DisplayName '{RULE_NAME}' | Get-NetFirewallAddressFilter).RemoteAddress"
+        );
+        let remote = run_powershell(&script).await.unwrap();
+        assert!(remote.trim().starts_with("2404:6800::"), "{remote}");
+
         disable_blocking().await.unwrap();
         assert_eq!(current_blocking().await.unwrap(), Blocking::Off);
+        // 規則がないときの無効化は成功し、更新は失敗として報告される
+        disable_blocking().await.unwrap();
+        assert!(update_ranges(&updated).await.is_err());
     }
 }

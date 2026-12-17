@@ -46,7 +46,7 @@ GUI thread (gpui)            Background tokio task
      |                               |
      |--AppCommand (mpsc)----------->|
      |                        match cmd {
-     |                          Initialize → current_blocking() + load_ipv6_ranges()
+     |                          Initialize → current_blocking() + load_ipv6_ranges() + update_ranges()
      |                          Run(Enable)  → enable_blocking(ipv6_cache)
      |                          Run(Disable) → disable_blocking()
      |                          Run(Test)    → test_ipv6_block()
@@ -56,10 +56,12 @@ GUI thread (gpui)            Background tokio task
 ```
 
 - `AppState` holds all display state; updated only from `handle_event()`, which a gpui foreground task calls for each received event.
-- IPv6 CIDR list is fetched once at startup and cached in the worker (`ipv6_cache: Vec<Ipv6Cidr>`).
+- IPv6 CIDR list is fetched at startup (or on the first enable) and cached in the worker (`ipv6_cache: Vec<Ipv6Cidr>`).
 - `Status` encodes both progress and blocking state; buttons and the VRChat watcher can only start an `Operation` that `Status` returns.
 - `VRChatLink` keeps VRChat changes detected while busy and applies the latest state once idle. Without a pending change it never acts, so manual toggles are respected.
-- A failed initialization retries automatically with increasing delay (10 s to 10 min); the toggle button becomes "再試行".
+- An operation started by `VRChatLink` that fails is retried up to 5 times. A manual toggle cancels the pending retry.
+- Missing IP ranges do not fail initialization: an existing block must stay removable offline. Enabling fetches them again.
+- A failed initialization (firewall state unknown) retries automatically with increasing delay (10 s to 10 min); the toggle button becomes "再試行".
 
 ## Firewall Management
 
@@ -67,7 +69,8 @@ Implemented in [src/firewall.rs](../src/firewall.rs). Uses `system::run_powershe
 
 - **Rule name**: `"Google IPv6 Block For VRChat"` (constant `RULE_NAME`)
 - **Enable**: deletes existing rule first (1 s sleep), then `New-NetFirewallRule` with all validated IPv6 CIDRs as `RemoteAddress`, `Direction Outbound`, `Action Block`
-- **Disable**: `Get-NetFirewallRule | Remove-NetFirewallRule`
+- **Update**: on startup with an existing rule, `Set-NetFirewallRule -RemoteAddress` replaces the ranges without a gap
+- **Disable**: removes the rule, then confirms that it is gone
 - **Check**: `Get-NetFirewallRule -ErrorAction SilentlyContinue` → outputs `EXISTS` / `NOT_EXISTS`
 
 ## Google IP Ranges
@@ -76,7 +79,7 @@ Fetched from `https://www.gstatic.com/ipranges/goog.json` at startup. Only `ipv6
 
 ## Connection Test
 
-DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream::connect` with 3 s timeout. Returns `true` (blocked) if timeout or connection refused.
+DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream::connect` with 3 s timeout. A timeout or a refusal means blocked; no IPv6 address or no route means the line has no IPv6, so the block cannot be checked.
 
 ## Admin / Single-Instance
 
