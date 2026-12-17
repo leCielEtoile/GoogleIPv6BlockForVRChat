@@ -65,7 +65,7 @@ GUI thread (gpui)            Background tokio task
 
 ## Firewall Management
 
-Implemented in [src/firewall.rs](../src/firewall.rs). Uses `system::run_powershell`, which runs the system `powershell.exe -ExecutionPolicy Bypass -NoProfile -Command` with `CREATE_NO_WINDOW` flag. Start system programs by full path only: an elevated process must not search the exe folder or `PATH`.
+Implemented in [src/firewall.rs](../src/firewall.rs). Uses `system::run_powershell`, which runs the system `powershell.exe -ExecutionPolicy Bypass -NoProfile -Command` with `CREATE_NO_WINDOW` flag. Start system programs by full path only: an elevated process must not search the exe folder or `PATH`. PowerShell runs with a fixed environment and module path, because user-controlled variables (`COR_PROFILER`, `PSModulePath`) and modules would otherwise run elevated.
 
 - **Rule name**: `"Google IPv6 Block For VRChat"` (constant `RULE_NAME`)
 - **Enable**: deletes existing rule first (1 s sleep), then `New-NetFirewallRule` with all validated IPv6 CIDRs as `RemoteAddress`, `Direction Outbound`, `Action Block`
@@ -102,7 +102,9 @@ DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream:
 - The app is portable: settings and logs go next to the exe, and nothing else on the machine is written except the firewall rule. Anything that writes elsewhere must be opt-in, shown in the window, and undone when turned off.
 - Autostart is the only opt-in of this kind. `requireAdministrator` apps cannot start from the `Run` key, so it registers an elevated logon task. The task skips UAC, so it must not point at a user-writable exe; the exe is copied to `%ProgramFiles%\GoogleIPv6BlockForVRChat`.
 - The copy receives the original folder as `--data-dir` and keeps using its settings and logs. If that folder is gone, the copy offers to remove the registration instead of recreating it.
-- The task itself is the source of truth; `settings.json` does not store the autostart state. Starting a portable exe refreshes an existing task (new version or moved folder) and migrates the `Run` value of v2.0.0.
+- The task itself is the source of truth; `settings.json` does not store the autostart state. Starting a portable exe refreshes the task of its own folder (new version), takes over when the registered folder is gone (moved), and migrates the `Run` value of v2.0.0. Tasks of another existing folder, another user, or disabled in Task Scheduler are left alone.
+- The exe stays open without write/delete sharing, so the content copied to Program Files is the one that UAC approved.
+- Registration is refused when UAC was approved with another account: the task would run at that account's logon.
 - A running copy cannot be deleted, so turning autostart off from it renames the file and deletes it at the next Windows restart.
 
 ## Logging
@@ -110,7 +112,7 @@ DNS-resolves `google.com:80`, takes the first IPv6 address, attempts `TcpStream:
 - Log dir: `Logs/` next to the exe, regardless of the working directory.
 - File name: `yyyyMMdd_HHmmss_UTC.log` (UTC, manual implementation — no `chrono` dependency).
 - Rotation: keeps the current file and the newest 4 older ones, deletes the rest on startup.
-- `log_error()` exists but is currently unused (`#[allow(dead_code)]`).
+- The folder is user-writable while the app is elevated: a linked `Logs` is not used, existing files are never opened for writing, and only names this app generates are deleted.
 
 ## Build
 

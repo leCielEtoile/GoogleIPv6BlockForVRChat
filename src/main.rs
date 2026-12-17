@@ -14,8 +14,8 @@ mod system;
 mod tray;
 mod update_check;
 
-use autostart::Autostart;
-use launch::{Launch, LaunchError};
+use autostart::{Autostart, Source};
+use launch::{ExeImage, Launch, LaunchError};
 use std::rc::Rc;
 use windows::{
     core::w,
@@ -48,8 +48,11 @@ fn main() {
         return;
     }
 
-    let autostart = match Autostart::new() {
-        Ok(autostart) => autostart,
+    let exe = std::env::current_exe().unwrap_or_default();
+    // 起動後に差し替えられたものを Program Files へコピーしないよう、終了まで開いておく
+    let image = ExeImage::open(&exe);
+    let installed_exe = match autostart::installed_exe() {
+        Ok(path) => path,
         Err(e) => {
             show_error(&format!(
                 "Program Files の場所を確認できませんでした。\n{e}"
@@ -57,11 +60,7 @@ fn main() {
             return;
         }
     };
-    let launch = match Launch::resolve(
-        std::env::current_exe().unwrap_or_default(),
-        autostart.installed_exe(),
-        std::env::args_os(),
-    ) {
+    let launch = match Launch::resolve(&exe, &installed_exe, std::env::args_os()) {
         Ok(launch) => launch,
         Err(LaunchError::UnknownLocation) => {
             show_error("exe のあるフォルダーを確認できませんでした。");
@@ -74,6 +73,16 @@ fn main() {
             return;
         }
     };
+
+    let source = if launch.is_installed_copy {
+        // 自動起動をオフにしたとき名前を変えられるよう、コピーは開いたままにしない。
+        // Program Files にあるため、通常の権限では差し替えられない
+        drop(image);
+        Source::InstalledCopy
+    } else {
+        Source::Portable(image)
+    };
+    let autostart = Autostart::new(installed_exe, source, launch.data_dir.clone());
 
     // tokio ランタイムを手動作成（メインスレッドは gpui に渡すため）
     let rt = tokio::runtime::Builder::new_multi_thread()

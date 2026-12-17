@@ -140,21 +140,75 @@ impl Status {
     }
 }
 
-/// 自動起動の登録の状態。確認や変更が終わるまでは、次の変更を始められない。
+/// タスクスケジューラなどにある、自動起動の登録。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Registration {
+    None,
+    /// v2.0.0 までの `Run` キーの登録。実際には起動しない。
+    LegacyRunKey,
+    /// このフォルダーで登録済み。
+    Here,
+    /// 別のフォルダーで登録済み。
+    Elsewhere,
+    /// 登録されたフォルダーがなくなっている。
+    FolderMissing,
+    /// 利用者がタスクスケジューラで無効にしている。
+    Disabled,
+    /// この PC の別の利用者が登録している。
+    OtherUser,
+}
+
+/// 画面に出す自動起動の状態。確認や変更が終わるまでは、次の変更を始められない。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AutostartState {
     Busy,
-    On,
-    Off,
+    /// 登録を確認できなかった。
+    Unknown,
+    Known(Registration),
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum AutostartAction {
+    Enable,
+    Disable,
+    /// 何も変えずに、登録を確認し直す。
+    Check,
 }
 
 impl AutostartState {
-    /// 切り替えで目指す状態(有効にするなら `true`)。
-    pub fn toggle(self) -> Option<bool> {
+    pub fn is_on(self) -> bool {
+        self.toggle() == Some(AutostartAction::Disable)
+    }
+
+    /// チェックボックスを押したときの操作。
+    pub fn toggle(self) -> Option<AutostartAction> {
         match self {
-            Self::Busy => None,
-            Self::On => Some(false),
-            Self::Off => Some(true),
+            Self::Busy | Self::Known(Registration::OtherUser) => None,
+            Self::Unknown => Some(AutostartAction::Check),
+            Self::Known(
+                Registration::None | Registration::LegacyRunKey | Registration::Disabled,
+            ) => Some(AutostartAction::Enable),
+            Self::Known(
+                Registration::Here | Registration::Elsewhere | Registration::FolderMissing,
+            ) => Some(AutostartAction::Disable),
+        }
+    }
+
+    pub fn description(self) -> &'static str {
+        match self {
+            Self::Busy => "確認中...",
+            Self::Unknown => "確認できませんでした。押すと確認し直します",
+            Self::Known(Registration::None | Registration::LegacyRunKey) => {
+                "タスクスケジューラに登録し、Program Files に exe をコピーします"
+            }
+            Self::Known(Registration::Here | Registration::FolderMissing) => {
+                "オフにすると、登録とコピーした exe を削除します"
+            }
+            Self::Known(Registration::Elsewhere) => {
+                "別のフォルダーで有効です。変えるにはオフ→オンにします"
+            }
+            Self::Known(Registration::Disabled) => "タスクスケジューラで無効にされています",
+            Self::Known(Registration::OtherUser) => "この PC の別の利用者が登録しています",
         }
     }
 }
