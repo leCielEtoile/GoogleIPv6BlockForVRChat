@@ -93,7 +93,7 @@ if ($task) {{
     if ($owner -ne [System.Security.Principal.WindowsIdentity]::GetCurrent().User.Value) {{ 'OTHER_USER' }}
     elseif ($task.State -eq 'Disabled') {{ 'DISABLED' }}
     elseif ($registered -eq {arguments}) {{ 'HERE' }}
-    elseif ($registered -match '\"(.+?)\\*\"$' -and
+    elseif ($registered -match '\"(.+?)\\\\*\"$' -and
         (Test-Path -LiteralPath \"$($Matches[1])\\\" -PathType Container)) {{ 'ELSEWHERE' }}
     else {{ 'FOLDER_MISSING' }}
 }} elseif (Get-ItemProperty -Path '{RUN_KEY}' -Name {name} -ErrorAction SilentlyContinue) {{ 'RUN_KEY' }}
