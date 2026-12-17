@@ -4,7 +4,7 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::Arc;
+use std::{path::PathBuf, sync::Arc};
 use tokio::{
     runtime::Handle,
     sync::{mpsc, watch},
@@ -16,7 +16,7 @@ use windows::Win32::{
 };
 
 use crate::{
-    autostart::{Autostart, AutostartError, Registration},
+    autostart::{Autostart, AutostartError},
     connection_test::{self, TestOutcome},
     firewall,
     google_ip::{self, Ipv6Cidr},
@@ -24,7 +24,10 @@ use crate::{
     log_manager::LogManager,
     process_monitor,
     settings::Settings,
-    state::{retry_delay, AutostartState, Blocking, Operation, Status, VRChatLink},
+    state::{
+        retry_delay, AutostartAction, AutostartState, Blocking, Operation, Registration, Status,
+        VRChatLink,
+    },
     tray::{TrayAction, TrayHandle},
     update_check::{self, Trigger, UpdateState, Version},
 };
@@ -59,8 +62,9 @@ pub enum AppEvent {
         running: bool,
     },
     AutostartUpdated {
-        registration: Registration,
-        message: Option<(String, Tone)>,
+        state: AutostartState,
+        /// 操作の結果。失敗は、ほかの表示に埋もれないよう設定欄にも残す。
+        result: Result<Option<&'static str>, String>,
     },
     UpdateChecked {
         latest: Option<Version>,
@@ -100,6 +104,7 @@ struct AppState {
     message_tone: Tone,
     vrchat: VRChatLink,
     autostart: AutostartState,
+    autostart_failed: bool,
     update: UpdateState,
 }
 
@@ -110,7 +115,7 @@ pub struct AppView {
     tray: Option<TrayHandle>,
     settings: Settings,
     autostart: Arc<Autostart>,
-    launch: Arc<Launch>,
+    data_dir: PathBuf,
     auto_block: watch::Sender<bool>,
     log: Arc<LogManager>,
     rt: Handle,
@@ -227,12 +232,11 @@ impl AppView {
 
         // 登録済みの自動起動を、現在の exe とフォルダーに合わせる
         let autostart = Arc::new(autostart);
-        let launch = Arc::new(launch);
         rt.spawn({
-            let (autostart, launch) = (Arc::clone(&autostart), Arc::clone(&launch));
+            let autostart = Arc::clone(&autostart);
             let (log, event_tx) = (Arc::clone(&log), event_tx.clone());
             async move {
-                let result = autostart.refresh(&launch).await.map(|previous| {
+                let result = autostart.refresh().await.map(|previous| {
                     (previous == Registration::LegacyRunKey)
                         .then_some("自動起動の登録を新しい方式に移行しました。")
                 });
@@ -299,6 +303,7 @@ impl AppView {
                 message_tone: Tone::Muted,
                 vrchat: VRChatLink::default(),
                 autostart: AutostartState::Busy,
+                autostart_failed: false,
                 update: UpdateState::NotChecked,
             },
             cmd_tx,
@@ -306,7 +311,7 @@ impl AppView {
             tray,
             settings,
             autostart,
-            launch,
+            data_dir: launch.data_dir,
             auto_block,
             log,
             rt,
@@ -453,16 +458,13 @@ impl AppView {
                 }
             }
             // 進行中のブロック操作とは無関係のため、状態は変えない
-            AppEvent::AutostartUpdated {
-                registration,
-                message,
-            } => {
-                self.state.autostart = match registration {
-                    Registration::Task => AutostartState::On,
-                    Registration::None | Registration::LegacyRunKey => AutostartState::Off,
-                };
-                if let Some((message, tone)) = message {
-                    self.set_message(message, tone);
+            AppEvent::AutostartUpdated { state, result } => {
+                self.state.autostart = state;
+                self.state.autostart_failed = result.is_err();
+                match result {
+                    Ok(Some(done)) => self.set_message(done, Tone::Muted),
+                    Ok(None) => {}
+                    Err(e) => self.set_message(format!("自動起動設定エラー: {e}"), Tone::Error),
                 }
             }
             AppEvent::UpdateChecked { latest, trigger } => self.apply_update_check(latest, trigger),
@@ -549,29 +551,31 @@ impl AppView {
     }
 
     fn save_settings(&mut self) {
-        if let Err(e) = self.settings.save(&self.launch.data_dir) {
+        if let Err(e) = self.settings.save(&self.data_dir) {
             self.log.log(&format!("設定保存エラー: {e}"));
             self.set_message(format!("設定を保存できませんでした: {e}"), Tone::Error);
         }
     }
 
     fn toggle_autostart(&mut self, cx: &mut Context<Self>) {
-        let Some(enable) = self.state.autostart.toggle() else {
+        let Some(action) = self.state.autostart.toggle() else {
             return;
         };
         self.state.autostart = AutostartState::Busy;
-        let (autostart, launch) = (Arc::clone(&self.autostart), Arc::clone(&self.launch));
+        let autostart = Arc::clone(&self.autostart);
         let (log, event_tx) = (Arc::clone(&self.log), self.event_tx.clone());
         self.rt.spawn(async move {
-            let (result, done) = if enable {
-                (
-                    autostart.enable(&launch).await,
-                    "自動起動を有効にしました。",
-                )
-            } else {
-                (autostart.disable().await, "自動起動を無効にしました。")
+            let result = match action {
+                AutostartAction::Enable => autostart
+                    .enable()
+                    .await
+                    .map(|()| Some("自動起動を有効にしました。")),
+                AutostartAction::Disable => autostart
+                    .disable()
+                    .await
+                    .map(|()| Some("自動起動を無効にしました。")),
+                AutostartAction::Check => Ok(None),
             };
-            let result = result.map(|()| Some(done));
             event_tx
                 .send(autostart_updated(&autostart, &log, result).await)
                 .ok();
@@ -724,24 +728,20 @@ impl Render for AppView {
                         checkbox(
                             "autostart",
                             "OS起動時に自動起動",
-                            self.state.autostart == AutostartState::On,
+                            self.state.autostart.is_on(),
                             line.into(),
                         )
                         .on_click(cx.listener(|this, _, _, cx| this.toggle_autostart(cx))),
                     )
-                    .child(
-                        div()
-                            .pl_6()
-                            .text_size(px(11.0))
-                            .text_color(Tone::Muted.color(dark))
-                            .child(match self.state.autostart {
-                                AutostartState::Busy => "確認中...",
-                                AutostartState::On => "オフにすると、登録とコピーした exe を削除します",
-                                AutostartState::Off => {
-                                    "タスクスケジューラに登録し、Program Files に exe をコピーします"
-                                }
-                            }),
-                    )
+                    .child(div().pl_6().text_size(px(11.0)).map(|el| {
+                        if self.state.autostart_failed {
+                            el.text_color(Tone::Error.color(dark))
+                                .child("失敗しました。詳細は Logs フォルダーを確認してください")
+                        } else {
+                            el.text_color(Tone::Muted.color(dark))
+                                .child(self.state.autostart.description())
+                        }
+                    }))
                     .child(
                         checkbox(
                             "auto-block",
@@ -910,17 +910,18 @@ async fn autostart_updated(
     log: &LogManager,
     result: Result<Option<&'static str>, AutostartError>,
 ) -> AppEvent {
-    let current = autostart.registration().await;
-    let message = match (&result, &current) {
-        (Ok(done), Ok(_)) => done.map(|done| (done.to_owned(), Tone::Muted)),
-        (Err(e), _) | (Ok(_), Err(e)) => Some((format!("自動起動設定エラー: {e}"), Tone::Error)),
+    let (state, result) = match autostart.registration().await {
+        Ok(registration) => (AutostartState::Known(registration), result),
+        Err(e) => (AutostartState::Unknown, result.and(Err(e))),
     };
-    if let Some((message, _)) = &message {
-        log.log(message);
+    match &result {
+        Ok(Some(done)) => log.log(done),
+        Ok(None) => {}
+        Err(e) => log.log_error("自動起動設定エラー", e),
     }
     AppEvent::AutostartUpdated {
-        registration: current.unwrap_or(Registration::None),
-        message,
+        state,
+        result: result.map_err(|e| e.to_string()),
     }
 }
 

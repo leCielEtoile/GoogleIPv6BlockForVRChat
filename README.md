@@ -64,7 +64,7 @@ gh attestation verify GoogleIPv6BlockForVRChat-vX.Y.Z.exe --repo leCielEtoile/Go
 
 ### 設定
 
-- **OS起動時に自動起動**: ログオンの約10秒後に起動します。管理者権限で起動するため、タスクスケジューラに登録し、exeを`Program Files`にコピーします。オフにすると、どちらも削除します。
+- **OS起動時に自動起動**: ログオンの約10秒後に起動します。管理者権限で起動するため、タスクスケジューラに登録し、exeを`Program Files`にコピーします。オフにすると、どちらも削除します。自動起動を登録できるのは、1台のPCにつき1人です。また、Windowsにログオンしている利用者自身が管理者である必要があります。
 - **VRChat起動時に自動ブロック**: VRChatの起動でブロックを有効化し、終了で無効化します。
 
 ### 書き込む場所
@@ -75,7 +75,7 @@ gh attestation verify GoogleIPv6BlockForVRChat-vX.Y.Z.exe --repo leCielEtoile/Go
 | ブロックの有効化 | Windowsファイアウォールの送信規則`Google IPv6 Block For VRChat` |
 | 自動起動をオンにしたときだけ | タスクスケジューラの`GoogleIPv6BlockForVRChat`と、`C:\Program Files\GoogleIPv6BlockForVRChat` |
 
-フォルダーを移動しても、設定はそのまま使えます。自動起動がオンの場合は、移動先のexeを一度起動してください。登録が更新されます。
+フォルダーを移動しても、設定はそのまま使えます。自動起動がオンの場合は、移動先のexeを一度起動してください。登録が更新されます。元のフォルダーを残したまま別のフォルダーのexeを起動しても、登録は変わりません。
 
 ### 更新
 
