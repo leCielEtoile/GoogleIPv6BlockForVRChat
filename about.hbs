@@ -3,12 +3,14 @@ Third-party software licenses
 
 このほか、Rust の標準ライブラリ(MIT OR Apache-2.0、https://github.com/rust-lang/rust)を含みます。
 
+著作権者の欄が空のライセンスは、クレートに本文が付属しないため標準の文面を載せたものです。著作権者は、各クレートの作者です。
+
 {{#each licenses}}
 ================================================================================
 {{{name}}} ({{{id}}})
 
 {{#each used_by}}
-- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}
+- {{{crate.name}}} {{{crate.version}}}{{#if crate.repository}} ({{{crate.repository}}}){{/if}}{{#if crate.authors}}: {{#each crate.authors}}{{#unless @first}}, {{/unless}}{{{this}}}{{/each}}{{/if}}
 {{/each}}
 --------------------------------------------------------------------------------
 {{{text}}}

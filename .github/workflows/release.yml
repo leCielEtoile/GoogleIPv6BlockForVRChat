@@ -28,7 +28,7 @@ jobs:
       contents: read
     uses: ./.github/workflows/build.yml
     with:
-      tag: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0' }}
+      tag: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v0.0.0' }}
       sha: ${{ inputs.sha || github.sha }}
 
   # 書き込み権限を持つため、リポジトリのコードは取得も実行もしないこと
@@ -40,9 +40,9 @@ jobs:
       id-token: write
       attestations: write
     env:
-      TAG: ${{ inputs.tag || (github.ref_type == 'tag' && github.ref_name) || 'v0.0.0' }}
+      TAG: ${{ inputs.tag || (github.event_name == 'push' && github.ref_name) || 'v0.0.0' }}
       SHA: ${{ inputs.sha || github.sha }}
-      DRY_RUN: ${{ !inputs.tag && github.ref_type != 'tag' }}
+      DRY_RUN: ${{ !inputs.tag && github.event_name != 'push' }}
 
     steps:
       - name: Download artifacts
@@ -71,15 +71,35 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           GH_REPO: ${{ github.repository }}
           NOTES: ${{ inputs.notes }}
-          REF_TYPE: ${{ github.ref_type }}
+          TAG_PUSHED: ${{ !inputs.tag && github.event_name == 'push' }}
         run: |
-          # 手動で付けたタグは既にある。ないときは、公開した時点で GitHub が SHA に作る。
-          # ビルド中に main のワークフローが変わると、SHA への作成は権限エラーになる。その場合は再実行する
-          if [ "$REF_TYPE" = tag ]; then ref=(--verify-tag); else ref=(--target "$SHA"); fi
-          gh release create "$TAG" dist/* --draft "${ref[@]}" --title "$TAG" --notes "$NOTES" --generate-notes
-          gh release view "$TAG" --json isDraft,assets --jq '.isDraft, .assets[].name'
-          if [ "$DRY_RUN" = true ]; then
-            gh release delete "$TAG" --yes
+          # 失敗した実行の下書きが残っていると、古い exe を公開しかねない
+          delete_drafts() {
+            gh api "repos/$GH_REPO/releases?per_page=100" \
+              --jq '.[] | select(.draft and .tag_name == env.TAG) | .id' |
+              while read -r id; do gh api -X DELETE "repos/$GH_REPO/releases/$id"; done
+          }
+          trap 'delete_drafts' ERR
+          delete_drafts
+
+          if [ "$TAG_PUSHED" = true ]; then
+            ref=(--verify-tag)
+          elif gh api "repos/$GH_REPO/git/ref/tags/$TAG" >/dev/null 2>&1; then
+            echo "::error::$TAG は既に別のコミットを指している可能性があるため、公開しません"
+            exit 1
           else
-            gh release edit "$TAG" --draft=false
+            # タグは公開した時点で GitHub が SHA に作る。
+            # ビルド中に main のワークフローが変わると権限エラーになる。その場合は再実行する
+            ref=(--target "$SHA")
+          fi
+          gh release create "$TAG" dist/* --draft "${ref[@]}" --title "$TAG" --notes "$NOTES" --generate-notes
+
+          mapfile -t ids < <(gh api "repos/$GH_REPO/releases?per_page=100" \
+            --jq '.[] | select(.draft and .tag_name == env.TAG) | .id')
+          if [ "${#ids[@]}" != 1 ]; then echo "::error::下書きが 1 つに定まりません: ${ids[*]}"; false; fi
+          gh api "repos/$GH_REPO/releases/${ids[0]}" --jq '.assets[].name'
+          if [ "$DRY_RUN" = true ]; then
+            delete_drafts
+          else
+            gh api -X PATCH "repos/$GH_REPO/releases/${ids[0]}" -F draft=false --jq .html_url
           fi
