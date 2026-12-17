@@ -4,11 +4,12 @@ use gpui::{
     WindowHandle, WindowOptions,
 };
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
-use std::sync::{
-    atomic::{AtomicBool, Ordering},
-    Arc,
+use std::sync::Arc;
+use tokio::{
+    runtime::Handle,
+    sync::{mpsc, watch},
+    task::spawn_blocking,
 };
-use tokio::{runtime::Handle, sync::mpsc, task::spawn_blocking};
 use windows::Win32::{
     Foundation::HWND,
     UI::WindowsAndMessaging::{IsIconic, ShowWindowAsync, SW_HIDE, SW_RESTORE},
@@ -16,7 +17,8 @@ use windows::Win32::{
 
 use crate::{
     autostart::{Autostart, AutostartError, Registration},
-    connection_test, firewall,
+    connection_test::{self, TestOutcome},
+    firewall,
     google_ip::{self, Ipv6Cidr},
     launch::Launch,
     log_manager::LogManager,
@@ -45,14 +47,13 @@ pub enum AppCommand {
 pub enum AppEvent {
     InitializeDone {
         blocking: Blocking,
-        ip_count: usize,
+        /// 取得できた範囲の数、または取得に失敗した理由。
+        ranges: Result<usize, String>,
     },
     InitializeFailed(String),
     BlockingEnabled,
     BlockingDisabled,
-    TestResult {
-        is_blocked: bool,
-    },
+    TestResult(TestOutcome),
     OperationFailed(String),
     VRChatStateChanged {
         running: bool,
@@ -110,13 +111,17 @@ pub struct AppView {
     settings: Settings,
     autostart: Arc<Autostart>,
     launch: Arc<Launch>,
-    auto_block_flag: Arc<AtomicBool>,
+    auto_block: watch::Sender<bool>,
     log: Arc<LogManager>,
     rt: Handle,
     font: SharedString,
     initialize_failures: u32,
     /// 初期化の自動再試行の待機。破棄すると取り消される。
     retry: Option<Task<()>>,
+    /// VRChat に合わせた操作の再試行の待機。破棄すると取り消される。
+    vrchat_retry: Option<Task<()>>,
+    /// Windows の通知を出せた版。
+    notified: Option<Version>,
 }
 
 pub fn open_window(
@@ -164,7 +169,7 @@ impl AppView {
                 let result = match cmd {
                     AppCommand::Initialize => worker_initialize(&log_worker, &mut ipv6_cache).await,
                     AppCommand::Run(Operation::Enable) => {
-                        worker_enable(&log_worker, &ipv6_cache).await
+                        worker_enable(&log_worker, &mut ipv6_cache).await
                     }
                     AppCommand::Run(Operation::Disable) => worker_disable(&log_worker).await,
                     AppCommand::Run(Operation::Test) => worker_test(&log_worker).await,
@@ -175,17 +180,24 @@ impl AppView {
 
         // 設定読み込み
         let settings = Settings::load(&launch.data_dir);
-        let auto_block_flag = Arc::new(AtomicBool::new(settings.auto_block_with_vrchat));
+        let (auto_block, mut auto_block_rx) = watch::channel(settings.auto_block_with_vrchat);
 
         // VRChat 監視タスク
-        let flag = Arc::clone(&auto_block_flag);
         let event_tx_monitor = event_tx.clone();
         rt.spawn(async move {
             let mut prev_running = false;
             loop {
-                tokio::time::sleep(std::time::Duration::from_secs(5)).await;
-                if !flag.load(Ordering::Relaxed) {
-                    prev_running = false;
+                tokio::select! {
+                    () = tokio::time::sleep(std::time::Duration::from_secs(5)) => {}
+                    // 設定を切り替えたら、オンに戻したときに改めて知らせられるよう最初から見直す
+                    changed = auto_block_rx.changed() => {
+                        if changed.is_err() {
+                            break;
+                        }
+                        prev_running = false;
+                    }
+                }
+                if !*auto_block_rx.borrow() {
                     continue;
                 }
                 let running = spawn_blocking(|| process_monitor::is_process_running("VRChat.exe"))
@@ -295,12 +307,14 @@ impl AppView {
             settings,
             autostart,
             launch,
-            auto_block_flag,
+            auto_block,
             log,
             rt,
             font,
             initialize_failures: 0,
             retry: None,
+            vrchat_retry: None,
+            notified: None,
         }
     }
 
@@ -364,10 +378,21 @@ impl AppView {
 
     fn handle_event(&mut self, event: AppEvent, cx: &mut Context<Self>) {
         match event {
-            AppEvent::InitializeDone { blocking, ip_count } => {
+            AppEvent::InitializeDone { blocking, ranges } => {
                 self.initialize_failures = 0;
                 self.set_idle(blocking);
-                self.set_message(format!("初期化完了 (IPv6範囲: {ip_count}件)"), Tone::Muted);
+                match ranges {
+                    Ok(count) => {
+                        self.set_message(format!("初期化完了 (IPv6範囲: {count}件)"), Tone::Muted);
+                    }
+                    // 範囲がなくても解除はできるため、操作は止めない
+                    Err(e) => self.set_message(
+                        format!(
+                            "IPv6範囲を取得できませんでした。有効化するときに取得し直します。\n{e}"
+                        ),
+                        Tone::Warn,
+                    ),
+                }
             }
             AppEvent::InitializeFailed(msg) => {
                 self.state.status = Status::InitializeFailed;
@@ -375,28 +400,54 @@ impl AppView {
                 self.schedule_retry(cx);
             }
             AppEvent::BlockingEnabled => {
+                self.state.vrchat.succeeded();
                 self.set_idle(Blocking::On);
                 self.set_message("IPv6ブロックを有効化しました。", Tone::Muted);
             }
             AppEvent::BlockingDisabled => {
+                self.state.vrchat.succeeded();
                 self.set_idle(Blocking::Off);
                 self.set_message("IPv6ブロックを無効化しました。", Tone::Muted);
             }
-            AppEvent::TestResult { is_blocked } => {
+            AppEvent::TestResult(outcome) => {
                 self.state.status = self.state.status.finish();
-                if is_blocked {
-                    self.set_message("✓ IPv6ブロックが正常に機能しています。", Tone::Ok);
-                } else {
-                    self.set_message("⚠ IPv6ブロックが機能していません。", Tone::Error);
-                }
+                let (message, tone) = match outcome {
+                    TestOutcome::Blocked => ("✓ IPv6ブロックが正常に機能しています。", Tone::Ok),
+                    TestOutcome::NotBlocked => {
+                        ("⚠ IPv6ブロックが機能していません。", Tone::Error)
+                    }
+                    TestOutcome::NoIpv6 => (
+                        "この回線ではIPv6を使えないため、確認できません。ブロックの設定は有効です。",
+                        Tone::Warn,
+                    ),
+                };
+                self.set_message(message, tone);
             }
             AppEvent::OperationFailed(msg) => {
                 self.state.status = self.state.status.finish();
-                self.set_message(format!("エラー: {msg}"), Tone::Error);
+                let retry = self.state.vrchat.failed();
+                let suffix = if retry.is_some() {
+                    "\n自動で再試行します。"
+                } else {
+                    ""
+                };
+                self.set_message(format!("エラー: {msg}{suffix}"), Tone::Error);
+                if let Some(delay) = retry {
+                    self.vrchat_retry = Some(cx.spawn(async move |this, cx| {
+                        cx.background_executor().timer(delay).await;
+                        this.update(cx, |this, cx| {
+                            let operation = this.state.vrchat.retry(this.state.status);
+                            this.follow_vrchat(operation);
+                            cx.notify();
+                        })
+                        .ok();
+                    }));
+                }
             }
             AppEvent::VRChatStateChanged { running } => {
                 // 設定をオフにする直前に検出したものは捨てる
                 if self.settings.auto_block_with_vrchat {
+                    self.vrchat_retry = None;
                     let operation = self.state.vrchat.changed(running, self.state.status);
                     self.follow_vrchat(operation);
                 }
@@ -423,22 +474,30 @@ impl AppView {
     }
 
     fn apply_update_check(&mut self, latest: Option<Version>, trigger: Trigger) {
-        let previous = self.state.update;
-        self.state.update = previous.after_check(update_check::current(), latest, trigger);
-
-        // 同じ版を毎日通知しないよう、状態が変わったときだけ知らせる
-        if let (Trigger::Automatic, UpdateState::Available(version), Some(tray)) =
-            (trigger, self.state.update, &self.tray)
-        {
-            if previous != self.state.update {
-                let notified = tray.notify(
+        self.state.update = self
+            .state
+            .update
+            .after_check(update_check::current(), latest, trigger);
+        let UpdateState::Available(version) = self.state.update else {
+            return;
+        };
+        // 同じ版を毎日通知しない。通知に失敗したときは、次の確認で改めて知らせる
+        if self.notified == Some(version) {
+            return;
+        }
+        let shown = match (trigger, &self.tray) {
+            (Trigger::Manual, _) => true, // 画面を見ている
+            (Trigger::Automatic, None) => false,
+            (Trigger::Automatic, Some(tray)) => tray
+                .notify(
                     &format!("{version} が公開されています"),
                     "画面を開くと、ダウンロードページへ進めます。",
-                );
-                if let Err(e) = notified {
-                    self.log.log(&format!("通知エラー: {e}"));
-                }
-            }
+                )
+                .inspect_err(|e| self.log.log(&format!("通知エラー: {e}")))
+                .is_ok(),
+        };
+        if shown {
+            self.notified = Some(version);
         }
     }
 
@@ -475,6 +534,8 @@ impl AppView {
     fn toggle_blocking(&mut self, cx: &mut Context<Self>) {
         // 再描画前の連打で二重に送らないよう、押下時にも判定する
         if let Some(operation) = self.toggle_operation() {
+            // 利用者の操作を優先し、VRChat に合わせた再試行で上書きしない
+            self.vrchat_retry = None;
             self.start(operation, "処理中...");
             cx.notify();
         }
@@ -522,10 +583,9 @@ impl AppView {
         let enabled = !self.settings.auto_block_with_vrchat;
         self.settings.auto_block_with_vrchat = enabled;
         self.save_settings();
-        self.auto_block_flag.store(enabled, Ordering::Relaxed);
-        if !enabled {
-            self.state.vrchat = VRChatLink::default();
-        }
+        self.state.vrchat = VRChatLink::default();
+        self.vrchat_retry = None;
+        self.auto_block.send(enabled).ok();
         self.log.log(&format!(
             "VRChat自動ブロック設定変更: {}",
             if enabled { "有効化" } else { "無効化" }
@@ -880,31 +940,45 @@ async fn check_update(log: &LogManager, trigger: Trigger) -> AppEvent {
 
 async fn worker_initialize(log: &LogManager, cache: &mut Vec<Ipv6Cidr>) -> AppEvent {
     log.log("アプリケーション初期化開始");
-    match firewall::current_blocking().await {
-        Ok(blocking) => match google_ip::load_ipv6_ranges().await {
-            Ok(ranges) => {
-                let count = ranges.len();
-                log.log(&format!("IPv6範囲取得完了: {count}件"));
-                *cache = ranges;
-                AppEvent::InitializeDone {
-                    blocking,
-                    ip_count: count,
-                }
-            }
-            Err(e) => {
-                log.log_error("IPv6範囲取得エラー", &e);
-                AppEvent::InitializeFailed(e.to_string())
-            }
-        },
+    let blocking = match firewall::current_blocking().await {
+        Ok(blocking) => blocking,
         Err(e) => {
             log.log_error("ファイアウォール確認エラー", &e);
-            AppEvent::InitializeFailed(e.to_string())
+            return AppEvent::InitializeFailed(e.to_string());
+        }
+    };
+    let ranges = load_ranges(log, cache).await;
+    if blocking == Blocking::On && ranges.is_ok() {
+        // 規則は前回の範囲のままなので、Google の変更に追従させる
+        match firewall::update_ranges(cache).await {
+            Ok(()) => log.log("IPv6ブロックの範囲を更新しました"),
+            Err(e) => log.log_error("IPv6ブロックの範囲の更新エラー", &e),
+        }
+    }
+    AppEvent::InitializeDone { blocking, ranges }
+}
+
+async fn load_ranges(log: &LogManager, cache: &mut Vec<Ipv6Cidr>) -> Result<usize, String> {
+    match google_ip::load_ipv6_ranges().await {
+        Ok(ranges) => {
+            log.log(&format!("IPv6範囲取得完了: {}件", ranges.len()));
+            *cache = ranges;
+            Ok(cache.len())
+        }
+        Err(e) => {
+            log.log_error("IPv6範囲取得エラー", &e);
+            Err(e.to_string())
         }
     }
 }
 
-async fn worker_enable(log: &LogManager, cache: &[Ipv6Cidr]) -> AppEvent {
+async fn worker_enable(log: &LogManager, cache: &mut Vec<Ipv6Cidr>) -> AppEvent {
     log.log("IPv6ブロック有効化開始");
+    if cache.is_empty() {
+        if let Err(e) = load_ranges(log, cache).await {
+            return AppEvent::OperationFailed(e);
+        }
+    }
     match firewall::enable_blocking(cache).await {
         Ok(()) => {
             log.log("IPv6ブロック有効化完了");
@@ -934,16 +1008,14 @@ async fn worker_disable(log: &LogManager) -> AppEvent {
 async fn worker_test(log: &LogManager) -> AppEvent {
     log.log("IPv6ブロック確認テスト開始");
     match connection_test::test_ipv6_block().await {
-        Ok(is_blocked) => {
-            log.log(&format!(
-                "テスト結果: {}",
-                if is_blocked {
-                    "ブロック済み"
-                } else {
-                    "未ブロック"
-                }
-            ));
-            AppEvent::TestResult { is_blocked }
+        Ok(outcome) => {
+            let text = match outcome {
+                TestOutcome::Blocked => "ブロック済み",
+                TestOutcome::NotBlocked => "未ブロック",
+                TestOutcome::NoIpv6 => "IPv6を使えない回線",
+            };
+            log.log(&format!("テスト結果: {text}"));
+            AppEvent::TestResult(outcome)
         }
         Err(e) => {
             log.log_error("接続テストエラー", &e);

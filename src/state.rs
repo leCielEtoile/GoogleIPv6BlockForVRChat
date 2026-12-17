@@ -24,9 +24,14 @@ pub enum Status {
 pub struct VRChatLink {
     running: bool,
     pending: bool,
+    /// VRChat に合わせて始めた操作が進行中。
+    started: bool,
+    failures: u32,
 }
 
 impl VRChatLink {
+    const MAX_RETRIES: u32 = 5;
+
     pub fn is_running(self) -> bool {
         self.running
     }
@@ -34,8 +39,8 @@ impl VRChatLink {
     /// VRChat が起動または終了したとき。始めるべき操作を返す。
     pub fn changed(&mut self, running: bool, status: Status) -> Option<Operation> {
         self.running = running;
-        self.pending = true;
-        self.settled(status)
+        self.failures = 0;
+        self.retry(status)
     }
 
     /// 初期化や操作が終わったとき。変化を保留していれば、始めるべき操作を返す。
@@ -45,7 +50,30 @@ impl VRChatLink {
             return None;
         }
         self.pending = false;
-        status.vrchat_operation(self.running)
+        let operation = status.vrchat_operation(self.running);
+        self.started = operation.is_some();
+        operation
+    }
+
+    /// 操作が成功したとき。
+    pub fn succeeded(&mut self) {
+        self.started = false;
+        self.failures = 0;
+    }
+
+    /// 操作が失敗したとき。VRChat に合わせて始めた操作なら、再試行までの時間を返す。
+    pub fn failed(&mut self) -> Option<Duration> {
+        if !std::mem::take(&mut self.started) || self.failures >= Self::MAX_RETRIES {
+            return None;
+        }
+        self.failures += 1;
+        Some(retry_delay(self.failures - 1))
+    }
+
+    /// 失敗した操作をやり直すとき。始めるべき操作を、その時点の状態で判断し直して返す。
+    pub fn retry(&mut self, status: Status) -> Option<Operation> {
+        self.pending = true;
+        self.settled(status)
     }
 }
 
@@ -230,6 +258,25 @@ mod tests {
         assert_eq!(link.settled(Status::Idle(Blocking::On)), None);
         // 利用者が手動で無効化した
         assert_eq!(link.settled(Status::Idle(Blocking::Off)), None);
+    }
+
+    #[test]
+    fn retries_only_failures_of_its_own_operations() {
+        let off = Status::Idle(Blocking::Off);
+        let mut link = VRChatLink::default();
+        assert_eq!(link.failed(), None, "手動の操作");
+
+        assert_eq!(link.changed(true, off), Some(Operation::Enable));
+        for attempt in 0..VRChatLink::MAX_RETRIES {
+            assert_eq!(link.failed(), Some(retry_delay(attempt)));
+            assert_eq!(link.settled(off), None, "待機が終わるまで始めない");
+            assert_eq!(link.retry(off), Some(Operation::Enable));
+        }
+        assert_eq!(link.failed(), None, "回数の上限");
+
+        assert_eq!(link.changed(true, off), Some(Operation::Enable));
+        link.succeeded();
+        assert_eq!(link.failed(), None);
     }
 
     #[test]
